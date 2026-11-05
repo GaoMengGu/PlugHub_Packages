@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../../src/PlugHub.FamilyFileSaver/FamilyLibraryModels.cs" Link="Production/FamilyLibraryModels.cs" />
+    <Compile Include="../../src/PlugHub.FamilyFileSaver/FamilyLibrarySourceRegistry.cs" Link="Production/FamilyLibrarySourceRegistry.cs" />
+    <Compile Include="../../src/PlugHub.FamilyFileSaver/FamilyLibraryScanner.cs" Link="Production/FamilyLibraryScanner.cs" />
+  </ItemGroup>
+</Project>
