@@ -8,7 +8,7 @@ namespace PlugHub.ShenzhenParameters
     {
         private const string ModuleId = "plughub.modules.shenzhen-parameters";
         private const string FeatureId = ModuleId + ".assign";
-        private const string Description = "按深圳施工图 BIM 交付标准匹配构件、赋标识、检查属性并批量补缺。";
+        private const string Description = "按深圳施工图 BIM 交付标准匹配构件、创建参数、检查属性并批量补缺。";
 
         public ModuleDescriptor Describe() => new ModuleDescriptor
         {

@@ -214,11 +214,8 @@ namespace PlugHub.ShenzhenParameters
                 var requests = new List<ParameterWrite>();
                 foreach (var item in items.Where(row => row.Match != null))
                 {
-                    var node = item.Match!;
-                    if (node.ChecksIdentifier && !item.IdentifierWritten &&
-                        (!string.IsNullOrWhiteSpace(node.Code) || _parameters.NeedsIdentifierParameter(item)))
-                        requests.Add(new ParameterWrite(item, node.Identifier, Autodesk.Revit.DB.ParameterType.Text,
-                            string.IsNullOrWhiteSpace(node.Code) ? null : node.Code));
+                    if (_parameters.NeedsIdentifierParameter(item))
+                        requests.Add(new ParameterWrite(item, item.Identifier, Autodesk.Revit.DB.ParameterType.Text, null));
                     requests.AddRange(item.Attributes.Where(state => state.NeedsCopy || state.NeedsParameter)
                         .Select(state => new ParameterWrite(state, state.NeedsCopy ? state.Value : null)));
                 }
@@ -227,15 +224,14 @@ namespace PlugHub.ShenzhenParameters
                 foreach (var item in items)
                     _parameters.Inspect(item);
                 RefreshPreview();
-                int completed = items.Count(item => item.IdentifierWritten);
                 int unmatched = items.Count(item => item.Match == null);
-                int identifiers = items.Count(item => item.Match?.ChecksIdentifier == true);
+                int missingParameters = items.Count(_parameters.NeedsIdentifierParameter) +
+                    items.Sum(item => item.Attributes.Count(state => state.NeedsParameter));
                 int missing = items.Sum(item => item.Attributes.Count(state => state.Issue != null || state.NeedsCopy));
-                string identifierSummary = identifiers > 0 ? $"已核对标识 {completed}/{identifiers} 个，" : "";
-                StatusText.Text = $"合计 {items.Count} 个，{identifierSummary}处理成功 {written} 项，待补属性 {missing} 项。";
+                StatusText.Text = $"合计 {items.Count} 个，处理成功 {written} 项，待创建参数 {missingParameters} 项，待补属性 {missing} 项。";
                 MessageBox.Show(this,
-                    $"合计 {items.Count} 个构件\n{identifierSummary}待确认分类 {unmatched} 个\n" +
-                    $"本批处理成功 {written} 项（含创建字段），待补属性 {missing} 项\n请在属性预览中查看未完成项。",
+                    $"合计 {items.Count} 个构件\n待确认分类 {unmatched} 个\n" +
+                    $"本批处理成功 {written} 项（含创建字段）\n待创建参数 {missingParameters} 项，待补属性 {missing} 项\n请在属性预览中查看未完成项。",
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex) { ShowError(ex); }
@@ -286,10 +282,10 @@ namespace PlugHub.ShenzhenParameters
         {
             if (node.Item is ModelItem item)
             {
-                int missing = item.Attributes.Count(state => state.Issue != null || state.NeedsCopy) +
-                    (_parameters.IdentifierIssue(item) != null ? 1 : 0);
+                int missing = item.Attributes.Count(state => state.Issue != null || state.NeedsCopy || state.NeedsParameter) +
+                    (_parameters.NeedsIdentifierParameter(item) ? 1 : 0);
                 node.Label = item.Match == null ? $"{node.Name} · 待确认分类" :
-                    $"{node.Name} · {item.Match.Name}" + (missing > 0 ? $" · 待填 {missing}" : "");
+                    $"{node.Name} · {item.Match.Name}" + (missing > 0 ? $" · 待处理 {missing}" : "");
                 return (1, missing, item.Match == null ? 1 : 0);
             }
 
@@ -297,7 +293,7 @@ namespace PlugHub.ShenzhenParameters
             int total = children.Sum(child => child.Total);
             int missingCount = children.Sum(child => child.Missing);
             int ambiguous = children.Sum(child => child.Ambiguous);
-            node.Label = $"{node.Name} ({total})" + (missingCount > 0 ? $" · 待填 {missingCount}" : "") +
+            node.Label = $"{node.Name} ({total})" + (missingCount > 0 ? $" · 待处理 {missingCount}" : "") +
                 (ambiguous > 0 ? $" · 待确认 {ambiguous}" : "");
             return (total, missingCount, ambiguous);
         }
@@ -319,30 +315,24 @@ namespace PlugHub.ShenzhenParameters
             Summary.Text = $"{selection.Name} · {selected.Length} 个构件 · 已匹配 {matched.Length} 个";
             var classifications = matched.Select(item => item.Match!).Distinct().ToArray();
             if (classifications.Length == 1)
-            {
-                var classification = classifications[0];
-                Summary.Text += $" · {classification.Name}";
-                if (!string.IsNullOrWhiteSpace(classification.Code))
-                    Summary.Text += $" · {classification.Code}";
-            }
+                Summary.Text += $" · {classifications[0].Name}";
+            int totalMissingParameters = matched.Count(_parameters.NeedsIdentifierParameter) +
+                matched.Sum(item => item.Attributes.Count(state => state.NeedsParameter));
             int missing = matched.Sum(item => item.Attributes.Count(state => state.Issue != null));
             int pending = matched.Sum(item => item.Attributes.Count(state => state.NeedsCopy));
             if (matched.Length > 0)
-                Summary.Text += $" · 缺项或不合规 {missing} 项 · 可回填 {pending} 项";
+                Summary.Text += $" · 待创建参数 {totalMissingParameters} 项 · 缺项或不合规 {missing} 项 · 可回填 {pending} 项";
             if (selection.Item is ModelItem single && single.Match == null)
                 Summary.Text += " · 候选 " + string.Join(" / ", single.Candidates.Take(5).Select(node => node.Name));
 
             var rows = new List<PreviewRow>();
-            foreach (var group in matched.Where(item => item.Match!.ChecksIdentifier)
+            foreach (var group in matched.Where(item => item.Match!.IdentifierRequired)
                 .GroupBy(item => item.Match!.Identifier))
             {
-                var codes = group.Select(item => item.Match!.Code).OfType<string>().Where(code => code.Trim().Length > 0)
-                    .Distinct().ToArray();
-                var issues = group.Select(_parameters.IdentifierIssue).OfType<string>().Distinct().ToArray();
-                string status = issues.Length > 1 ? $"{issues.Length} 种待处理原因" : issues.FirstOrDefault() ?? "已写入";
-                rows.Add(new PreviewRow(group.Key, "文字 STRING", "", group.Key,
-                    codes.Length > 1 ? $"{codes.Length} 个编码" : codes.FirstOrDefault() ?? "",
-                    "分类编码", "", status, string.Join("；", issues), issues.Length > 0, issues.Length == 0));
+                var issues = group.Select(_parameters.IdentifierIssue).OfType<string>().ToArray();
+                string status = issues.Length > 0 ? $"待创建 {issues.Length} 个" : "参数已存在";
+                rows.Add(new PreviewRow(group.Key, "文字 STRING", "", group.Key, "",
+                    "参数存在性", "", status, string.Join("；", issues.Distinct()), issues.Length > 0, issues.Length == 0));
             }
 
             foreach (var group in matched.SelectMany(item => item.Attributes).GroupBy(state =>

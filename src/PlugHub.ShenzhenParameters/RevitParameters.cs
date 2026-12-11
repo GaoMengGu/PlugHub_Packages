@@ -54,7 +54,6 @@ namespace PlugHub.ShenzhenParameters
         internal StandardNode? ManualMatch { get; set; }
         internal StandardNode? Match => ManualMatch ?? (Candidates.Length == 1 ? Candidates[0] : null);
         internal List<AttributeState> Attributes { get; set; } = new List<AttributeState>();
-        internal bool IdentifierWritten { get; set; }
 
         internal string? RuleAncestor(string major)
         {
@@ -170,15 +169,9 @@ namespace PlugHub.ShenzhenParameters
         internal void Inspect(ModelItem item)
         {
             item.Attributes.Clear();
-            item.IdentifierWritten = false;
             if (!(item.Match is StandardNode node))
                 return;
 
-            if (!string.IsNullOrWhiteSpace(node.Code))
-            {
-                var identifier = GetTarget(item.Element, node.Identifier);
-                item.IdentifierWritten = identifier?.StorageType == StorageType.String && identifier.AsString() == node.Code;
-            }
             if (node.Attrs.Length == 0)
                 return;
 
@@ -232,16 +225,9 @@ namespace PlugHub.ShenzhenParameters
 
         internal string? IdentifierIssue(ModelItem item)
         {
-            var node = item.Match;
-            if (node == null || !node.ChecksIdentifier || item.IdentifierWritten)
+            if (!NeedsIdentifierParameter(item))
                 return null;
-
-            if (_writeIssues.TryGetValue((item.Key, node.Identifier), out var issue))
-                return issue;
-            bool exists = GetTarget(item.Element, node.Identifier) != null;
-            if (string.IsNullOrWhiteSpace(node.Code))
-                return exists ? "待核对正式分类编码" : "待创建参数 · 待核对正式分类编码";
-            return exists ? "标识待写入" : "待创建参数 · 标识待写入";
+            return _writeIssues.TryGetValue((item.Key, item.Identifier), out var issue) ? issue : "待创建参数";
         }
 
         internal int Write(IReadOnlyCollection<ParameterWrite> requests, string batchName, Action<int, int>? progress = null)
@@ -303,9 +289,8 @@ namespace PlugHub.ShenzhenParameters
                 {
                     _bindings.TryGetValue(name, out var existing);
                     BindingInfo? binding = existing?.Count == 1 ? existing[0] : null;
-                    if (existing != null && (binding == null || !binding.IsInstance ||
-                        (ShenzhenStandard.Identifiers.Contains(name) && binding.Guid == null)))
-                        throw new InvalidOperationException("同名项目参数存在重名、类型绑定或非共享标识冲突");
+                    if (existing != null && (binding == null || !binding.IsInstance))
+                        throw new InvalidOperationException("同名项目参数存在重名或类型绑定冲突");
                     var types = requests.Select(request => request.Type).Distinct().ToArray();
                     if (binding == null && types.Contains(ParameterType.Text) && types.Length > 1)
                         throw new InvalidOperationException("所选分类对同名参数要求不同的数据类型，请分批处理并检查项目参数定义");
@@ -329,14 +314,19 @@ namespace PlugHub.ShenzhenParameters
                         foreach (var request in applicable)
                         {
                             var parameter = target.GetParameter(request.Item.Element);
-                            if (parameter == null || parameter.IsReadOnly)
+                            if (parameter == null)
                             {
-                                SetIssue(request, "目标共享参数缺失或只读");
+                                SetIssue(request, "目标项目参数缺失");
                                 continue;
                             }
                             if (request.Value == null)
                             {
                                 written.Add(request);
+                                continue;
+                            }
+                            if (parameter.IsReadOnly)
+                            {
+                                SetIssue(request, "目标项目参数只读");
                                 continue;
                             }
                             if (request.Item.Element.GroupId != ElementId.InvalidElementId &&
@@ -574,7 +564,7 @@ namespace PlugHub.ShenzhenParameters
         }
 
         internal bool NeedsIdentifierParameter(ModelItem item) =>
-            GetTarget(item.Element, item.Identifier) == null;
+            item.Match?.IdentifierRequired == true && GetTarget(item.Element, item.Identifier) == null;
 
         private static Dictionary<string, Parameter[]> ParametersByName(Element element) =>
             element.Parameters.Cast<Parameter>().GroupBy(parameter => parameter.Definition.Name, StringComparer.Ordinal)
@@ -606,7 +596,7 @@ namespace PlugHub.ShenzhenParameters
 
         private Parameter? GetTarget(Element element, string name) =>
             _bindings.TryGetValue(name, out var bindings) && bindings.Count == 1 &&
-            bindings[0].IsInstance && (!ShenzhenStandard.Identifiers.Contains(name) || bindings[0].Guid.HasValue)
+            bindings[0].IsInstance
                 ? bindings[0].GetParameter(element)
                 : null;
 

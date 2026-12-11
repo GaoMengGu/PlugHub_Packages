@@ -8,7 +8,7 @@
     </Window.Resources>
     <DockPanel Margin="16">
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-            <Label Content="分类名称、同义词或编码" Target="{Binding ElementName=SearchBox}"/>
+            <Label Content="分类名称或同义词" Target="{Binding ElementName=SearchBox}"/>
             <TextBox x:Name="SearchBox" TextChanged="SearchChanged"/>
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right">

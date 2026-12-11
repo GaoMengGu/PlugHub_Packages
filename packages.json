@@ -204,10 +204,10 @@
     },
     {
       "id": "plughub.modules.shenzhen-parameters",
-      "version": "V1.0.3",
+      "version": "V1.0.4",
       "author": "GAOMENGGU",
       "displayName": "土建工具",
-      "description": "按深圳施工图 BIM 交付标准匹配构件、赋标识、检查属性并批量补缺。",
+      "description": "按深圳施工图 BIM 交付标准匹配构件、创建参数、检查属性并批量补缺。",
       "assembly": "dist/PlugHub.ShenzhenParameters.dll",
       "category": "civil",
       "tags": ["civil", "shenzhen", "bim", "parameter", "revit-api"],
@@ -215,7 +215,7 @@
         {
           "id": "plughub.modules.shenzhen-parameters.assign",
           "displayName": "深圳智能赋参",
-          "description": "按深圳施工图 BIM 交付标准匹配构件、赋标识、检查属性并批量补缺。",
+          "description": "按深圳施工图 BIM 交付标准匹配构件、创建参数、检查属性并批量补缺。",
           "iconPath": "icons/shenzhen-parameters.png",
           "commandType": "PlugHub.ShenzhenParameters.ShenzhenParametersCommand"
         }

@@ -49,7 +49,7 @@ namespace PlugHub.ShenzhenParameters
             {
                 var children = lookup[node.Name].Select(Build).OfType<TreeViewItem>().ToArray();
                 bool matches = node.HasRules && (query.Length == 0 || ContainsQuery(node.Name) ||
-                    ContainsQuery(node.Code) || node.Aliases?.Any(ContainsQuery) == true);
+                    node.Aliases?.Any(ContainsQuery) == true);
                 if (!matches && children.Length == 0)
                     return null;
                 var branch = new TreeViewItem
@@ -71,8 +71,7 @@ namespace PlugHub.ShenzhenParameters
         {
             var node = (ClassificationTree.SelectedItem as TreeViewItem)?.Tag as StandardNode;
             ApplyButton.IsEnabled = node != null;
-            Details.Text = node != null ? $"{node.Attrs.Length} 项属性" +
-                (string.IsNullOrWhiteSpace(node.Code) ? "" : $" · 分类编码 {node.Code}") :
+            Details.Text = node != null ? $"{node.Attrs.Length + (node.IdentifierRequired ? 1 : 0)} 项参数" :
                 ClassificationTree.Items.Count == 0 ? "没有符合搜索条件的规则分类。" : "";
         }
 

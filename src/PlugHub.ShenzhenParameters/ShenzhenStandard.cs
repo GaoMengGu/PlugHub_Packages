@@ -103,8 +103,6 @@ namespace PlugHub.ShenzhenParameters
         public string? Parent { get; private set; }
         [DataMember(Name = "identifier", IsRequired = true)]
         public string Identifier { get; internal set; } = "";
-        [DataMember(Name = "code")]
-        public string? Code { get; private set; }
         [DataMember(Name = "identifierRequired", EmitDefaultValue = false)]
         public bool IdentifierRequired { get; internal set; }
         [DataMember(Name = "aliases")]
@@ -112,8 +110,7 @@ namespace PlugHub.ShenzhenParameters
         [DataMember(Name = "attrs", IsRequired = true)]
         public StandardAttribute[] Attrs { get; private set; } = Array.Empty<StandardAttribute>();
 
-        internal bool ChecksIdentifier => IdentifierRequired || !string.IsNullOrWhiteSpace(Code);
-        internal bool HasRules => Attrs.Length > 0 || ChecksIdentifier;
+        internal bool HasRules => Attrs.Length > 0 || IdentifierRequired;
     }
 
     [DataContract]
