@@ -9,4 +9,5 @@
   <Project Path="src/PlugHub.MepTypeFilterVisibility/PlugHub.MepTypeFilterVisibility.csproj" />
   <Project Path="src/PlugHub.ProjectAutoSave/PlugHub.ProjectAutoSave.csproj" />
   <Project Path="src/PlugHub.ReferencePlaneVisibility/PlugHub.ReferencePlaneVisibility.csproj" />
+  <Project Path="src/PlugHub.ShenzhenParameters/PlugHub.ShenzhenParameters.csproj" />
 </Solution>

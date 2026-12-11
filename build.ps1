@@ -18,7 +18,8 @@ $Projects = @(
     (Join-Path $Root "src\PlugHub.LevelVisibility\PlugHub.LevelVisibility.csproj"),
     (Join-Path $Root "src\PlugHub.MepTypeFilterVisibility\PlugHub.MepTypeFilterVisibility.csproj"),
     (Join-Path $Root "src\PlugHub.ProjectAutoSave\PlugHub.ProjectAutoSave.csproj"),
-    (Join-Path $Root "src\PlugHub.ReferencePlaneVisibility\PlugHub.ReferencePlaneVisibility.csproj")
+    (Join-Path $Root "src\PlugHub.ReferencePlaneVisibility\PlugHub.ReferencePlaneVisibility.csproj"),
+    (Join-Path $Root "src\PlugHub.ShenzhenParameters\PlugHub.ShenzhenParameters.csproj")
 )
 
 function Test-RevitApiDir {
