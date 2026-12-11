@@ -17,6 +17,8 @@ namespace PlugHub.ShenzhenParameters
                 .Select(group => new PropertyGroup(group.Key, group.ToArray())).ToArray();
 
             InitializeComponent();
+            int affected = _groups.SelectMany(group => group.All.States).Select(state => state.Item.Key).Distinct().Count();
+            Heading.Text = $"批量填写 · {_groups.Length} 项待补属性 · 涉及 {affected} 个构件";
             FilterGroups();
         }
 
@@ -28,43 +30,13 @@ namespace PlugHub.ShenzhenParameters
                 FilterGroups();
         }
 
-        private void FilterGroups(PropertyGroup? select = null)
+        private void FilterGroups()
         {
-            var previous = select ?? PropertyList.SelectedItem as PropertyGroup;
             string query = SearchBox.Text.Trim();
             var groups = _groups.Where(group => group.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0).ToArray();
-            PropertyList.ItemsSource = groups;
-            PropertyList.SelectedItem = groups.Contains(previous) ? previous : groups.FirstOrDefault();
-            RenderEditors();
-        }
-
-        private void PropertyChanged(object sender, SelectionChangedEventArgs e) => RenderEditors();
-
-        private void ModeChanged(object sender, RoutedEventArgs e)
-        {
-            if (PropertyList.SelectedItem is PropertyGroup group)
-            {
-                group.PerType = ApplyByType.IsChecked == true;
-                RenderEditors();
-            }
-        }
-
-        private void RenderEditors()
-        {
-            var group = PropertyList.SelectedItem as PropertyGroup;
-            EditorPanel.Visibility = group == null ? Visibility.Collapsed : Visibility.Visible;
-            if (group == null)
-            {
-                Editors.ItemsSource = null;
-                return;
-            }
-
-            ApplyToAll.IsEnabled = group.All.CanApply;
-            ApplyToAll.IsChecked = !group.PerType;
-            ApplyByType.IsChecked = group.PerType;
-            ModeHint.Visibility = group.All.CanApply ? Visibility.Collapsed : Visibility.Visible;
-            Editors.ItemsSource = group.ActiveEntries;
-            EditorScroll.ScrollToHome();
+            Groups.ItemsSource = groups;
+            NoResults.Visibility = groups.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            GroupScroll.ScrollToHome();
         }
 
         private void Submit(object sender, RoutedEventArgs e)
@@ -82,9 +54,8 @@ namespace PlugHub.ShenzhenParameters
                     {
                         ErrorText.Text = group.Name + " · " + entry.Error;
                         SearchBox.Clear();
-                        FilterGroups(group);
-                        Editors.UpdateLayout();
-                        (Editors.ItemContainerGenerator.ContainerFromItem(entry) as FrameworkElement)?.BringIntoView();
+                        Groups.UpdateLayout();
+                        (Groups.ItemContainerGenerator.ContainerFromItem(group) as FrameworkElement)?.BringIntoView();
                         return;
                     }
                     requests.AddRange(entry.States.Select(state => new ParameterWrite(state, value)));
@@ -99,8 +70,10 @@ namespace PlugHub.ShenzhenParameters
             DialogResult = true;
         }
 
-        private sealed class PropertyGroup
+        private sealed class PropertyGroup : INotifyPropertyChanged
         {
+            private bool _perType;
+
             internal PropertyGroup(string name, AttributeState[] states)
             {
                 Name = name;
@@ -109,15 +82,41 @@ namespace PlugHub.ShenzhenParameters
                         state.Rule.TypeLabel, state.InputUnit, state.Rule.RuleLabel))
                     .Select(group => new FillEntry($"{group.Key.Family} / {group.Key.Type} · {group.Key.Name} · {group.Count()} 个构件",
                         group.ToArray())).ToArray();
-                PerType = !All.CanApply;
+                _perType = !All.CanApply;
             }
 
-            internal string Name { get; }
-            internal FillEntry All { get; }
-            internal FillEntry[] Types { get; }
-            internal bool PerType { get; set; }
+            public event PropertyChangedEventHandler? PropertyChanged;
+            public string Name { get; }
+            public FillEntry All { get; }
+            public FillEntry[] Types { get; }
+            public string Counts => $"{Types.Length} 类型 · {All.States.Length} 构件";
+            public bool AllSelected
+            {
+                get => !_perType;
+                set
+                {
+                    if (value && All.CanApply)
+                        SetPerType(false);
+                }
+            }
+            public bool PerType
+            {
+                get => _perType;
+                set
+                {
+                    if (value)
+                        SetPerType(true);
+                }
+            }
+            private void SetPerType(bool perType)
+            {
+                if (_perType == perType)
+                    return;
+                _perType = perType;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PerType)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AllSelected)));
+            }
             internal IEnumerable<FillEntry> ActiveEntries => PerType ? Types : new[] { All };
-            public override string ToString() => $"{Name}   ·   {Types.Length} 类型 × {All.States.Length} 构件";
         }
 
         private sealed class FillEntry : INotifyPropertyChanged

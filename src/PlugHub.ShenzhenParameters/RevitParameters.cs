@@ -185,6 +185,17 @@ namespace PlugHub.ShenzhenParameters
                     if (issue == null)
                         break;
                 }
+                if (issue != null && rule.Name == "材质" && node.Major == ShenzhenStandard.Majors[0] &&
+                    item.HvacAncestor == "通风管道")
+                {
+                    var materials = item.Element.GetMaterialIds(false);
+                    if (materials.Count == 1 && _document.GetElement(materials.Single()) is Material material)
+                    {
+                        value = material.Name;
+                        sourceName = "构件材料";
+                        issue = rule.Validate(value);
+                    }
+                }
                 if (issue == null && target != null && target.IsReadOnly)
                     issue = "目标参数只读";
                 item.Attributes.Add(new AttributeState(item, rule, value, sourceName, writeIssue ?? issue,

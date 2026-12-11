@@ -51,6 +51,13 @@ internal static class Program
         Validate(Rule("电气·智能化", "高压进线柜", "外壳防护等级"), new[] { "IP65" }, new[] { "XIP65", "65" });
         Validate(Rule("给排水", "灭火器箱", "灭火级别"), new[] { "1A", "55B" }, new[] { "A1", "C" });
         Validate(Rule(hvac, "镀锌钢板风管", "压力等级"), new[] { "中压", "企业自定义压力级" }, new[] { "" });
+        Validate(Rule(hvac, duct.Name, "圆形风管直径"), new[] { "0", "200" }, new[] { "", "200mm" });
+        Check(Rule(hvac, duct.Name, "材质").Source == "[Type]>='STRING'", "通风管道材质沿用父级文字规则");
+        foreach (string name in new[] { "编号", "型号规格", "主体材质" })
+            Check(Rule(hvac, "一般通用通风机", name).Source == "[Type]>='STRING'", $"通用通风机 {name} 为文字");
+        foreach (string name in new[] { "风量", "风机全压", "机外余压", "转速", "单位风量耗功率" })
+            Check(Rule(hvac, "一般通用通风机", name).Source == "[Type]>='REAL'", $"通用通风机 {name} 为实数");
+        Validate(Rule(hvac, "一般通用通风机", "风机效率"), new[] { "0", "100" }, new[] { "-1", "100.1", "90%" });
         Check(Rule("电气·智能化", "一联单控跷板开关", "厚度").IsNumber, "原始 NUMBER 类型保留");
 
         using var supplied = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(
