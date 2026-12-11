@@ -19,8 +19,8 @@ internal static class Program
     private static void Main()
     {
         Lifecycle();
-        Payload();
-        Console.WriteLine("Auto-save lifecycle and all 10 package payloads passed.");
+        int payloadCount = ValidatePayloads();
+        Console.WriteLine($"Auto-save lifecycle and all {payloadCount} package payloads passed.");
     }
 
     private static void Require(bool condition, string message)
@@ -100,15 +100,16 @@ internal static class Program
         finally { AutoSaveService.Stop(); }
     }
 
-    private static void Payload()
+    private static int ValidatePayloads()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "packages.json"))) root = root.Parent;
         Require(root != null, "Package root not found.");
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root!.FullName, "packages.json")));
-        var modules = manifest.RootElement.GetProperty("modules").EnumerateArray().ToArray();
-        Require(modules.Length == 10, "All ten package payloads must be checked.");
-        foreach (var module in modules)
+        var modules = manifest.RootElement.GetProperty("modules");
+        int moduleCount = modules.GetArrayLength();
+        Require(moduleCount > 0, "Package manifest must declare at least one module.");
+        foreach (var module in modules.EnumerateArray())
         {
             string relative = module.GetProperty("assembly").GetString()!;
             string path = Path.GetFullPath(Path.Combine(root.FullName, relative));
@@ -150,6 +151,7 @@ internal static class Program
             if (module.TryGetProperty("autoStart", out var autoStart) && autoStart.GetBoolean())
                 RequireEntry(metadata, module.GetProperty("startupType").GetString()!, "IExternalApplication");
         }
+        return moduleCount;
     }
 
     private static void RequireEntry(MetadataReader metadata, string typeName, string contract)

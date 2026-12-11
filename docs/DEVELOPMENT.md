@@ -45,7 +45,7 @@ PlugHub_Packages/
 
 ## 构建
 
-本仓库与框架仓库须以 `PlugHub_Packages/`、`PlugHub/` 并列放置；9 个项目和 CI 均从相邻 `PlugHub` 引用 Contracts，不再引用旧 `revittool` 目录。开发版 Contracts 的版本号可能同为 0.0.0，交付时需记录实际项目路径、框架提交和 DLL SHA256。
+本仓库与框架仓库须以 `PlugHub_Packages/`、`PlugHub/` 并列放置。插件项目和 CI 均从相邻 `PlugHub` 引用 Contracts。开发版 Contracts 的版本号可能同为 0.0.0，交付时需记录实际项目路径、框架提交和 DLL SHA256。
 
 ```powershell
 .\build.ps1 -RevitApiDir "D:\Program Files\Autodesk\Revit 2020"
@@ -151,7 +151,7 @@ packages/dropins/
 
 ## 随框架启动
 
-仅 `PlugHub.ProjectAutoSave` 声明 `autoStart: true` 和 `startupType: PlugHub.ProjectAutoSave.ProjectAutoSaveApplication`，入口在同一 module `assembly` 中实现公开、无参的 Revit `IExternalApplication`。其余 8 包省略这两个字段，继续按需执行。不要把 `type`、`IPlugHubModule.Initialize` 或按钮 `commandType` 当作启动入口，也不要额外注册独立 `.addin`。
+仅 `PlugHub.ProjectAutoSave` 声明 `autoStart: true` 和 `startupType: PlugHub.ProjectAutoSave.ProjectAutoSaveApplication`，入口在同一 module `assembly` 中实现公开、无参的 Revit `IExternalApplication`。其余插件包省略这两个字段，通过命令入口按需执行。不要把 `type`、`IPlugHubModule.Initialize` 或按钮 `commandType` 当作启动入口，也不要额外注册独立 `.addin`。
 
 自动保存入口在框架 `OnStartup` 返回前同步订阅 `UIControlledApplication.Idling`，不访问活动文档。事件发生后从 sender 获取 `UIApplication`，沿用现有 XML 设置、间隔和文档安全检查；首次默认关闭，已有启用设置在下次启动后继续生效。关闭保存开关仅跳过保存，保留事件订阅以便再次启用；框架 `OnShutdown` 注销事件并清理会话计时。刷新不重新初始化，更新、安装或卸载自启包须重启 Revit。
 
@@ -161,7 +161,7 @@ packages/dropins/
 
 本目录可以通过 `dotnet build` 验证 C# 编译。真实 Revit 命令行为必须在 Windows + Revit 2020 中使用测试模型副本或族文件副本验证。
 
-自动保存生命周期与 DLL 元数据回归：
+构建完成后，检查自动保存生命周期、清单中每个模块的 DLL 和 Revit 入口，以及清单元数据：
 
 ```powershell
 dotnet run --project tests/PlugHub.ProjectAutoSave.LifecycleValidation
