@@ -25,7 +25,7 @@ namespace PlugHub.ShenzhenParameters
             _model = model;
             _checkedItems = new HashSet<ModelItem>(selected ? model : Enumerable.Empty<ModelItem>());
             InitializeComponent();
-            StandardName.Text = standard.Name;
+            StandardName.Text = "当前标准：" + standard.Name;
             MajorPicker.ItemsSource = ShenzhenStandard.Majors;
             MajorPicker.SelectedIndex = 0;
             UpdateButtons();
@@ -38,6 +38,8 @@ namespace PlugHub.ShenzhenParameters
         }
 
         private void WindowClosing(object? sender, CancelEventArgs e) => e.Cancel = _busy;
+
+        private void CloseWindow(object sender, RoutedEventArgs e) => Close();
 
         private void WindowKeyDown(object sender, KeyEventArgs e)
         {
@@ -296,6 +298,18 @@ namespace PlugHub.ShenzhenParameters
             var selected = selection.DescendantsAndSelf().Select(node => node.Item).OfType<ModelItem>().ToArray();
             var matched = selected.Where(item => item.Match != null).ToArray();
             Summary.Text = $"{selection.Name} · {selected.Length} 个构件 · 已匹配 {matched.Length} 个";
+            var classifications = matched.Select(item => item.Match!).Distinct().ToArray();
+            if (classifications.Length == 1)
+            {
+                var classification = classifications[0];
+                Summary.Text += $" · {classification.Name}";
+                if (!string.IsNullOrWhiteSpace(classification.Code))
+                    Summary.Text += $" · {classification.Code}";
+            }
+            int missing = matched.Sum(item => item.Attributes.Count(state => state.Issue != null));
+            int pending = matched.Sum(item => item.Attributes.Count(state => state.NeedsCopy));
+            if (matched.Length > 0)
+                Summary.Text += $" · 缺项或不合规 {missing} 项 · 可回填 {pending} 项";
             if (selection.Item is ModelItem single && single.Match == null)
                 Summary.Text += " · 候选 " + string.Join(" / ", single.Candidates.Take(5).Select(node => node.Name));
 
@@ -308,21 +322,24 @@ namespace PlugHub.ShenzhenParameters
                 string status = issues.Length > 1 ? $"{issues.Length} 种待处理原因" : issues.FirstOrDefault() ?? "已写入";
                 rows.Add(new PreviewRow(group.Key, "文字 STRING", "", group.Key,
                     codes.Length > 1 ? $"{codes.Length} 个编码" : codes[0],
-                    "分类编码", status, string.Join("；", issues)));
+                    "分类编码", "", status, string.Join("；", issues), issues.Length > 0, issues.Length == 0));
             }
 
             foreach (var group in matched.SelectMany(item => item.Attributes).GroupBy(state =>
-                (state.Rule.Name, state.Rule.TypeLabel, state.Unit, state.Rule.RuleLabel)).OrderBy(group => group.Key.Name))
+                (state.Rule.Name, state.Rule.TypeLabel, state.Unit, state.Rule.RuleLabel,
+                    RuleKind: state.Rule.Enum != null ? "枚举" : state.Rule.Range == null ? "" :
+                        state.Rule.IsNumeric ? "值域" : "格式")).OrderBy(group => group.Key.Name))
             {
                 var values = group.Select(state => state.Value).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().ToArray();
                 var sources = group.Select(state => state.Source).Distinct().ToArray();
                 var issues = group.Where(state => state.Issue != null).ToArray();
-                int pending = group.Count(state => state.NeedsCopy);
+                int pendingCopies = group.Count(state => state.NeedsCopy);
                 rows.Add(new PreviewRow(group.Key.Name, group.Key.TypeLabel, group.Key.Unit, string.Join(" / ", sources),
-                    values.Length > 1 ? $"不同值 × {values.Length}" : values.FirstOrDefault() ?? "", group.Key.RuleLabel,
+                    values.Length > 1 ? $"不同值 × {values.Length}" : values.FirstOrDefault() ?? "", group.Key.RuleLabel, group.Key.RuleKind,
                     issues.Length > 1 ? $"待处理 {issues.Length} 个" : issues.FirstOrDefault()?.Issue ??
-                        (pending > 0 ? $"可回填 {pending} 个" : "已回填"),
-                    string.Join("；", issues.Select(state => state.Issue).Distinct())));
+                        (pendingCopies > 0 ? $"可回填 {pendingCopies} 个" : "已回填"),
+                    string.Join("；", issues.Select(state => state.Issue).Distinct()),
+                    issues.Length > 0, issues.Length == 0 && pendingCopies == 0));
             }
 
             PreviewGrid.ItemsSource = rows;
@@ -413,7 +430,8 @@ namespace PlugHub.ShenzhenParameters
 
         private sealed class PreviewRow
         {
-            internal PreviewRow(string name, string type, string unit, string mapping, string value, string rule, string status, string details)
+            internal PreviewRow(string name, string type, string unit, string mapping, string value, string rule,
+                string ruleKind, string status, string details, bool hasIssue, bool isComplete)
             {
                 Name = name;
                 Type = type;
@@ -421,8 +439,12 @@ namespace PlugHub.ShenzhenParameters
                 Mapping = mapping;
                 Value = value;
                 Rule = rule;
+                RuleKind = ruleKind;
                 Status = status;
-                Details = details.Length > 0 ? details : status;
+                Details = string.Join("\n", new[] { value, rule, details.Length > 0 ? details : status }
+                    .Where(text => text.Length > 0));
+                HasIssue = hasIssue;
+                IsComplete = isComplete;
             }
 
             public string Name { get; }
@@ -431,8 +453,11 @@ namespace PlugHub.ShenzhenParameters
             public string Mapping { get; }
             public string Value { get; }
             public string Rule { get; }
+            public string RuleKind { get; }
             public string Status { get; }
             public string Details { get; }
+            public bool HasIssue { get; }
+            public bool IsComplete { get; }
         }
     }
 }

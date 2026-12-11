@@ -156,8 +156,6 @@ namespace PlugHub.ShenzhenParameters
             {
                 if (!TryNumber(value!, out var number))
                     return "请输入有效的" + TypeLabel;
-                if (Name == "圆形风管直径" && DisplayUnit == "mm" && number <= 0)
-                    return "圆形风管直径必须大于 0 mm";
                 if (!string.IsNullOrEmpty(Range) && !WithinRange(Range!, number))
                     return "数值应满足 " + RuleLabel;
             }
