@@ -1,5 +1,5 @@
 using System;
-using System.Windows.Forms;
+using System.Windows.Interop;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -30,8 +30,10 @@ namespace PlugHub.ShenzhenParameters
                     return Result.Cancelled;
                 }
 
-                using var form = new ShenzhenParametersForm(standard, new RevitParameters(uiDocument.Document), model, selected);
-                form.ShowDialog(new RevitOwner(application.MainWindowHandle));
+                var window = new ShenzhenParametersWindow(standard, new RevitParameters(uiDocument.Document), model, selected);
+                if (application.MainWindowHandle != IntPtr.Zero)
+                    new WindowInteropHelper(window).Owner = application.MainWindowHandle;
+                window.ShowDialog();
                 return Result.Succeeded;
             }
             catch (Exception ex)
@@ -41,10 +43,5 @@ namespace PlugHub.ShenzhenParameters
             }
         }
 
-        private sealed class RevitOwner : IWin32Window
-        {
-            internal RevitOwner(IntPtr handle) => Handle = handle;
-            public IntPtr Handle { get; }
-        }
     }
 }

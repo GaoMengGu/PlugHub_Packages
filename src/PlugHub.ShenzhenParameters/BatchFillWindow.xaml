@@ -1,0 +1,71 @@
+<Window x:Class="PlugHub.ShenzhenParameters.BatchFillWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="批量填写 · 待补属性" Width="820" Height="570" MinWidth="640" MinHeight="450"
+        WindowStartupLocation="CenterOwner" FontFamily="Microsoft YaHei">
+    <Window.Resources>
+        <DataTemplate x:Key="TextEditor">
+            <TextBox Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}"
+                     AutomationProperties.Name="{Binding Label}"/>
+        </DataTemplate>
+        <DataTemplate x:Key="EnumEditor">
+            <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Draft, Mode=TwoWay}"
+                      AutomationProperties.Name="{Binding Label}"/>
+        </DataTemplate>
+    </Window.Resources>
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Label Content="搜索属性" Target="{Binding ElementName=SearchBox}"/>
+            <TextBox x:Name="SearchBox" TextChanged="SearchChanged"/>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="取消" IsCancel="True" Padding="12,5"/>
+            <Button Content="写回 Revit" Padding="12,5" Margin="8,0,0,0" Click="Submit"/>
+        </StackPanel>
+        <TextBlock x:Name="ErrorText" DockPanel.Dock="Bottom" Foreground="Firebrick" Margin="0,8" TextWrapping="Wrap"/>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" MinWidth="180"/>
+                <ColumnDefinition Width="3*" MinWidth="300"/>
+            </Grid.ColumnDefinitions>
+            <ListBox x:Name="PropertyList" AutomationProperties.Name="待填属性" SelectionChanged="PropertyChanged"/>
+            <DockPanel x:Name="EditorPanel" Grid.Column="1" Margin="12,0,0,0">
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <WrapPanel>
+                        <RadioButton x:Name="ApplyToAll" GroupName="FillMode" Content="应用到全部"
+                                     Margin="0,0,12,0" Click="ModeChanged"/>
+                        <RadioButton x:Name="ApplyByType" GroupName="FillMode" Content="按类型分别填写" Click="ModeChanged"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="ModeHint" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Text="类型、单位或枚举选项不同，请按类型填写。"/>
+                </StackPanel>
+                <ScrollViewer x:Name="EditorScroll" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl x:Name="Editors">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,0,8,10" IsEnabled="{Binding CanApply}">
+                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Requirements}" TextWrapping="Wrap" Margin="0,2,0,4"/>
+                                    <ContentControl Content="{Binding}">
+                                        <ContentControl.Style>
+                                            <Style TargetType="ContentControl">
+                                                <Setter Property="ContentTemplate" Value="{StaticResource TextEditor}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding HasChoices}" Value="True">
+                                                        <Setter Property="ContentTemplate" Value="{StaticResource EnumEditor}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ContentControl.Style>
+                                    </ContentControl>
+                                    <TextBlock Text="{Binding Feedback}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</Window>

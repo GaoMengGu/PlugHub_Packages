@@ -49,7 +49,6 @@ namespace PlugHub.ShenzhenParameters
         internal string? HvacAncestor { get; }
         internal string[] MatchContext { get; } = Array.Empty<string>();
         internal StandardNode[] Candidates { get; set; } = Array.Empty<StandardNode>();
-        internal StandardNode[] Suggestions { get; set; } = Array.Empty<StandardNode>();
         internal StandardNode? ManualMatch { get; set; }
         internal StandardNode? Match => ManualMatch ?? (Candidates.Length == 1 ? Candidates[0] : null);
         internal List<AttributeState> Attributes { get; set; } = new List<AttributeState>();
@@ -150,9 +149,11 @@ namespace PlugHub.ShenzhenParameters
             if (!(item.Match is StandardNode node))
                 return;
 
-            var identifier = GetTarget(item.Element, node.Identifier);
-            item.IdentifierWritten = !string.IsNullOrWhiteSpace(node.Code) && identifier?.StorageType == StorageType.String &&
-                identifier.AsString() == node.Code;
+            if (!string.IsNullOrWhiteSpace(node.Code))
+            {
+                var identifier = GetTarget(item.Element, node.Identifier);
+                item.IdentifierWritten = identifier?.StorageType == StorageType.String && identifier.AsString() == node.Code;
+            }
             if (node.Attrs.Length == 0)
                 return;
 
@@ -191,10 +192,14 @@ namespace PlugHub.ShenzhenParameters
             }
         }
 
-        internal string? IdentifierIssue(ModelItem item) => item.Match == null || item.IdentifierWritten
-            ? null
-            : _writeIssues.TryGetValue((item.Key, item.Match.Identifier), out var issue) ? issue
-            : string.IsNullOrWhiteSpace(item.Match.Code) ? "标准包缺少分类编码" : "标识待写入";
+        internal string? IdentifierIssue(ModelItem item)
+        {
+            var node = item.Match;
+            if (node == null || string.IsNullOrWhiteSpace(node.Code) || item.IdentifierWritten)
+                return null;
+
+            return _writeIssues.TryGetValue((item.Key, node.Identifier), out var issue) ? issue : "标识待写入";
+        }
 
         internal int Write(IReadOnlyCollection<ParameterWrite> requests, string batchName, Action<int, int>? progress = null)
         {

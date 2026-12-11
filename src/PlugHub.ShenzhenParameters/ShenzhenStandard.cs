@@ -92,6 +92,8 @@ namespace PlugHub.ShenzhenParameters
         public string[]? Aliases { get; private set; }
         [DataMember(Name = "attrs", IsRequired = true)]
         public StandardAttribute[] Attrs { get; private set; } = Array.Empty<StandardAttribute>();
+
+        internal bool HasRules => Attrs.Length > 0 || !string.IsNullOrWhiteSpace(Code);
     }
 
     [DataContract]
@@ -257,13 +259,9 @@ namespace PlugHub.ShenzhenParameters
             bool IsApplicable(StandardNode node) => node.Identifier == identifier && IsDescendant(node, ancestor);
         }
 
-        internal StandardNode[] Suggest(string family, string type, string identifier, string? ancestor)
-        {
-            var terms = new[] { Normalize(family), Normalize(type) }.Where(term => term.Length >= 2).Distinct().ToArray();
-            var nearby = _byName.Values.Where(node => node.Identifier == identifier && IsDescendant(node, ancestor) &&
-                terms.Any(term => Normalize(node.Name).Contains(term)));
-            return nearby.OrderBy(node => node.Name.Length).ThenBy(node => node.Name, StringComparer.Ordinal).Take(5).ToArray();
-        }
+        internal StandardNode[] MatchRules(string family, string type, string identifier, string? ancestor = null,
+            params string[] contextKeywords) =>
+            Match(family, type, identifier, ancestor, contextKeywords).Where(node => node.HasRules).ToArray();
 
         private bool IsDescendant(StandardNode node, string? ancestor)
         {
