@@ -3,19 +3,18 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="深圳智能赋参" Width="1100" Height="650" MinWidth="880" MinHeight="500"
-        WindowStartupLocation="CenterOwner" FontFamily="Microsoft YaHei" FontSize="13"
-        Background="White" Foreground="#1F2937" UseLayoutRounding="True" WindowStyle="None"
+        WindowStartupLocation="CenterOwner" Style="{DynamicResource DialogStyle}" WindowStyle="None"
         Loaded="WindowLoaded" Closing="WindowClosing" PreviewKeyDown="WindowKeyDown">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="36" CornerRadius="0" GlassFrameThickness="0" ResizeBorderThickness="6"
                             UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
-        <Style x:Key="ActionButton" TargetType="Button">
-            <Setter Property="Padding" Value="16,6"/>
-            <Setter Property="Background" Value="#E7ECF3"/>
-            <Setter Property="BorderBrush" Value="#C9D2DD"/>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/PlugHub.ShenzhenParameters;component/WindowStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
     </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
@@ -24,14 +23,15 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Border Height="36" Background="#DFE6F0" BorderBrush="#C9D2DD" BorderThickness="0,0,0,1">
-            <DockPanel LastChildFill="False">
+        <Border Height="36" Background="{DynamicResource HeaderBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+            <DockPanel>
                 <TextBlock Text="深圳智能赋参" FontWeight="SemiBold" Margin="14,0,16,0" VerticalAlignment="Center"/>
                 <Button DockPanel.Dock="Right" Width="48" Content="×" FontSize="19"
                         Background="Transparent" BorderThickness="0" Click="CloseWindow"
                         AutomationProperties.Name="关闭窗口" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-                <TextBlock x:Name="StandardName" Foreground="#526174" FontSize="12"
-                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="StandardName" Foreground="{DynamicResource MutedBrush}" FontSize="12"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             </DockPanel>
         </Border>
         <Grid Grid.Row="1">
@@ -40,8 +40,8 @@
                 <ColumnDefinition Width="4"/>
                 <ColumnDefinition Width="*" MinWidth="540"/>
             </Grid.ColumnDefinitions>
-            <DockPanel Background="#F7F9FC">
-                <TextBlock DockPanel.Dock="Top" Margin="12,10,12,8" FontSize="12" Foreground="#475569">
+            <DockPanel Background="{DynamicResource SurfaceBrush}">
+                <TextBlock DockPanel.Dock="Top" Margin="12,10,12,8" FontSize="12" Foreground="{DynamicResource MutedBrush}">
                     <Run FontWeight="SemiBold" Text="构件模型树"/><Run Text="（来自 Revit 项目文件）"/>
                 </TextBlock>
                 <TreeView x:Name="ModelTree" SelectedItemChanged="ModelSelectionChanged"
@@ -56,30 +56,34 @@
                     </TreeView.ItemContainerStyle>
                     <TreeView.ItemTemplate>
                         <HierarchicalDataTemplate ItemsSource="{Binding Children}">
-                            <CheckBox Content="{Binding Label}" IsChecked="{Binding IsChecked, Mode=OneWay}"
-                                      Click="TreeCheckClicked" AutomationProperties.Name="{Binding Name}"/>
+                            <StackPanel Orientation="Horizontal">
+                                <CheckBox IsChecked="{Binding IsChecked, Mode=OneWay}" VerticalAlignment="Center"
+                                          Click="TreeCheckClicked" AutomationProperties.Name="{Binding Name}"/>
+                                <TextBlock Text="{Binding Label}" Margin="3,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </HierarchicalDataTemplate>
                     </TreeView.ItemTemplate>
                 </TreeView>
             </DockPanel>
             <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext"
-                          Background="#C9D2DD" AutomationProperties.Name="调整构件树宽度"/>
+                          Background="{DynamicResource BorderBrush}" AutomationProperties.Name="调整构件树宽度"/>
             <DockPanel Grid.Column="2" Margin="14,10,14,12">
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                     <Button x:Name="CorrectButton" Content="修正分类…" DockPanel.Dock="Right"
-                            Style="{StaticResource ActionButton}" Margin="8,0,0,0" Click="CorrectMatch"/>
+                            Margin="8,0,0,0" Click="CorrectMatch"/>
                     <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center"/>
                 </DockPanel>
                 <DataGrid x:Name="PreviewGrid" AutoGenerateColumns="False" IsReadOnly="True"
                           EnableRowVirtualization="True" SelectionMode="Single" SelectionUnit="FullRow"
                           CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
-                          Background="White" BorderBrush="#C9D2DD" BorderThickness="0,1,0,0"
-                          GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF0F4" RowHeight="30"
+                          Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
+                          GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrush}" RowHeight="30"
+                          Foreground="{DynamicResource TextBrush}"
                           AutomationProperties.Name="标准属性预览">
                     <DataGrid.ColumnHeaderStyle>
                         <Style TargetType="DataGridColumnHeader">
-                            <Setter Property="Background" Value="#F7F9FC"/>
-                            <Setter Property="Foreground" Value="#475569"/>
+                            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                             <Setter Property="Padding" Value="4,7"/>
                         </Style>
@@ -89,7 +93,7 @@
                             <Setter Property="ToolTip" Value="{Binding Details}"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding HasIssue}" Value="True">
-                                    <Setter Property="Background" Value="#FEF2F2"/>
+                                    <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -101,7 +105,7 @@
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding Rule}">
                                         <TextBlock Text="{Binding Type}"/>
-                                        <Border Margin="4,0,0,0" Padding="4,1" CornerRadius="3" Background="#EEF1F6">
+                                        <Border Margin="4,0,0,0" Padding="4,1" CornerRadius="3" Background="{DynamicResource ChipBrush}">
                                             <Border.Style>
                                                 <Style TargetType="Border">
                                                     <Style.Triggers>
@@ -126,13 +130,13 @@
                                     <TextBlock Text="{Binding Status}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
-                                                <Setter Property="Foreground" Value="#1D4ED8"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding HasIssue}" Value="True">
-                                                        <Setter Property="Foreground" Value="#B42329"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsComplete}" Value="True">
-                                                        <Setter Property="Foreground" Value="#177348"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -145,21 +149,20 @@
                 </DataGrid>
             </DockPanel>
         </Grid>
-        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="14,2,14,8" TextWrapping="Wrap" Foreground="#526174"
+        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="14,2,14,8" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"
                    AutomationProperties.LiveSetting="Polite"/>
-        <Border Grid.Row="3" BorderBrush="#C9D2DD" BorderThickness="0,1,0,0" Padding="14,10">
+        <Border Grid.Row="3" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="14,10">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
                     <Label Content="专业" Target="{Binding ElementName=MajorPicker}" VerticalAlignment="Center"/>
                     <ComboBox x:Name="MajorPicker" Width="152" VerticalAlignment="Center"
                               SelectionChanged="MajorChanged" AutomationProperties.Name="专业"/>
-                    <Button x:Name="FillButton" Content="批量填写" Style="{StaticResource ActionButton}"
+                    <Button x:Name="FillButton" Content="批量填写"
                             Margin="10,0,0,0" Click="FillMissing"/>
-                    <Button x:Name="AssignButton" Content="智能赋参" Style="{StaticResource ActionButton}"
-                            Background="#2F6FED" BorderBrush="#2F6FED" Foreground="White"
+                    <Button x:Name="AssignButton" Content="智能赋参" Style="{DynamicResource PrimaryButton}"
                             Margin="10,0,0,0" Click="RunAssignment"/>
                 </StackPanel>
-                <ProgressBar x:Name="Progress" Height="8" VerticalAlignment="Center" Foreground="#2F6FED"
+                <ProgressBar x:Name="Progress" Height="8" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"
                              AutomationProperties.Name="处理进度"/>
             </DockPanel>
         </Border>

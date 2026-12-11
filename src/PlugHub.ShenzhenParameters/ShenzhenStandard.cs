@@ -27,13 +27,30 @@ namespace PlugHub.ShenzhenParameters
 
         internal static ShenzhenStandard Load()
         {
-            using (Stream stream = File.Exists(OverridePath)
-                ? File.OpenRead(OverridePath)
-                : typeof(ShenzhenStandard).Assembly.GetManifestResourceStream("ShenzhenStandard.json")
-                    ?? throw new InvalidOperationException("插件缺少内置深圳标准包。"))
-            {
-                return Read(stream);
-            }
+            using var stream = typeof(ShenzhenStandard).Assembly.GetManifestResourceStream("ShenzhenStandard.json")
+                ?? throw new InvalidOperationException("插件缺少内置深圳标准包。");
+            var embedded = Read(stream);
+            if (!File.Exists(OverridePath))
+                return embedded;
+
+            using var local = File.OpenRead(OverridePath);
+            var standard = Read(local);
+            if (standard.Name == embedded.Name && !standard.Nodes.Any(node => node.IdentifierRequired))
+                standard.ApplyIdentifierRules(embedded);
+            return standard;
+        }
+
+        internal void ApplyIdentifierRules(ShenzhenStandard embedded)
+        {
+            var current = Nodes.ToDictionary(node => (node.Major, node.Name));
+            foreach (var source in embedded.Nodes)
+                if (current.TryGetValue((source.Major, source.Name), out var node))
+                {
+                    node.IdentifierRequired = source.IdentifierRequired;
+                    node.Identifier = source.Identifier;
+                }
+            Nodes = Nodes.Concat(embedded.Nodes.Where(node => !current.ContainsKey((node.Major, node.Name)) &&
+                node.Parent == "楼层" && current.ContainsKey((node.Major, "楼层")))).ToArray();
         }
 
         internal static ShenzhenStandard Read(Stream stream)
@@ -85,15 +102,18 @@ namespace PlugHub.ShenzhenParameters
         [DataMember(Name = "parent")]
         public string? Parent { get; private set; }
         [DataMember(Name = "identifier", IsRequired = true)]
-        public string Identifier { get; private set; } = "";
+        public string Identifier { get; internal set; } = "";
         [DataMember(Name = "code")]
         public string? Code { get; private set; }
+        [DataMember(Name = "identifierRequired", EmitDefaultValue = false)]
+        public bool IdentifierRequired { get; internal set; }
         [DataMember(Name = "aliases")]
         public string[]? Aliases { get; private set; }
         [DataMember(Name = "attrs", IsRequired = true)]
         public StandardAttribute[] Attrs { get; private set; } = Array.Empty<StandardAttribute>();
 
-        internal bool HasRules => Attrs.Length > 0 || !string.IsNullOrWhiteSpace(Code);
+        internal bool ChecksIdentifier => IdentifierRequired || !string.IsNullOrWhiteSpace(Code);
+        internal bool HasRules => Attrs.Length > 0 || ChecksIdentifier;
     }
 
     [DataContract]
@@ -258,8 +278,15 @@ namespace PlugHub.ShenzhenParameters
         }
 
         internal StandardNode[] MatchRules(string family, string type, string identifier, string? ancestor = null,
-            params string[] contextKeywords) =>
-            Match(family, type, identifier, ancestor, contextKeywords).Where(node => node.HasRules).ToArray();
+            params string[] contextKeywords)
+        {
+            var matched = Match(family, type, identifier, ancestor, contextKeywords)
+                .Where(node => node.HasRules).ToArray();
+            if (matched.Length > 0 || ancestor == null || !_byName.TryGetValue(ancestor, out var fallback) ||
+                fallback.Identifier != identifier || !fallback.HasRules)
+                return matched;
+            return new[] { fallback };
+        }
 
         private bool IsDescendant(StandardNode node, string? ancestor)
         {

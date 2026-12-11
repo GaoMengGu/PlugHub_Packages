@@ -9,11 +9,12 @@ internal static class Program
     {
         using var stream = typeof(Program).Assembly.GetManifestResourceStream("ShenzhenStandard.json")!;
         var standard = ShenzhenStandard.Read(stream);
-        Check(standard.Nodes.Length == 6336 && standard.Nodes.Sum(node => node.Attrs.Length) == 9475, "六专业类型与属性条目");
+        Check(standard.Nodes.Length == 6371 && standard.Nodes.Sum(node => node.Attrs.Length) == 9475, "六专业类型与属性条目");
         Check(standard.Nodes.Count(node => node.Attrs.Length > 0) == 1280, "含属性的分类数");
         Check(standard.Nodes.Sum(node => node.Attrs.Count(rule => rule.Enum != null)) == 257, "枚举覆盖");
         Check(standard.Nodes.Sum(node => node.Attrs.Count(rule => rule.Range != null)) == 1402, "值域覆盖");
         Check(standard.Nodes.All(node => node.Code == null), "示例编码不得进入生产标准包");
+        Check(standard.Nodes.Count(node => node.IdentifierRequired) == 6018, "对象标识规则覆盖");
         foreach (var major in standard.Nodes.GroupBy(node => node.Major))
         {
             var exactMatcher = new StandardMatcher(major);
@@ -40,7 +41,20 @@ internal static class Program
         Check(matcher.Match("其他族", "镀锌钢板风管", "深圳系统标识").Length == 0, "标识类别隔离");
         Check(Node("给排水", "板式换热器").Attrs.Length == 0, "专业间同名规则不串用");
         var plumbingMatcher = new StandardMatcher(standard.Nodes.Where(node => node.Major == "给排水"));
-        Check(plumbingMatcher.MatchRules("其他族", "板式换热器", element).Length == 0, "过滤当前专业没有属性或编码规则的分类");
+        var exchanger = plumbingMatcher.MatchRules("其他族", "板式换热器", element).Single();
+        Check(exchanger.ChecksIdentifier && exchanger.Attrs.Length == 0, "给排水板式换热器只检查标识");
+        Check(plumbingMatcher.MatchRules("管件", "三通", element, "管件").Single().Name == "三通", "在给排水管件分支内匹配");
+        Check(plumbingMatcher.MatchRules("管件", "尺寸 A", element, "管件").Single().ChecksIdentifier, "给排水管件保留待细分标识");
+        Check(plumbingMatcher.MatchRules("管道系统", "自定义名称", "深圳系统标识", "给水排水系统").Single().ChecksIdentifier, "给排水系统保留标识要求");
+        const string electrical = "电气·智能化";
+        var electricalMatcher = new StandardMatcher(standard.Nodes.Where(node => node.Major == electrical));
+        var fitting = electricalMatcher.MatchRules("自定义", "尺寸 A", element, "电缆桥架配件").Single();
+        Check(fitting.ChecksIdentifier && fitting.Attrs.Length == 0, "桥架配件只检查标识");
+        Check(electricalMatcher.MatchRules("桥架", "尺寸 A", element, "电缆桥架").Single().Attrs.Any(rule => rule.Name == "干线支线"), "桥架类别保留规则属性");
+        var storey = electricalMatcher.MatchRules("标高", "B01", "深圳空间标识", "楼层").Single();
+        Check(storey.Name == "楼层" && storey.ChecksIdentifier && storey.Code == null, "任意楼层名称保留标识要求且缺编码");
+        Check(Node(electrical, "标准层").Parent == "楼层" && Node(electrical, "标准层").ChecksIdentifier, "楼层细分来自源标识规则");
+        Check(Node("建筑", "B超室").Identifier == "深圳空间标识", "IfcSpatialElement 归入空间标识");
         Check(matcher.MatchRules("其他族", "板式换热器", element).Single().Attrs.Any(rule => rule.Name == "换热效率"),
             "同名构件在有规则的专业仍应保留");
 

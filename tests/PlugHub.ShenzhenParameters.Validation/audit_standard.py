@@ -52,8 +52,12 @@ def property_rule(field, expression):
 
 def read_rules(source, major, legacy):
     parents, tags, local = {}, set(), {}
+    identifier_rules = {}
     lines = source.splitlines()
     for number, line in enumerate(lines, 1):
+        if "标识" in line and "存在且同深圳建筑信息模型语义字典标准保持一致" in line:
+            owner, labels = lines[number].split("->类型标签 = ", 1)
+            identifier_rules[name(owner)] = set(re.findall(r"'([^']+)'", labels))
         inheritance = re.fullmatch(r"(.+) 继承 (.+)", line)
         if inheritance:
             child, parent = map(name, inheritance.groups())
@@ -74,6 +78,24 @@ def read_rules(source, major, legacy):
     assert local.keys() <= tags <= parents.keys()
     assert not re.search(r"\b\d{2}-\d{2}(?:\.\d{2})+", source), "Check newly supplied codes"
 
+    # Several disciplines list storey labels only in the identifier constraint.
+    if "楼层" in identifier_rules:
+        for label in identifier_rules["楼层"]:
+            parents.setdefault(label, "楼层")
+            tags.add(label)
+
+    identifier_nodes = set()
+    for root, labels in identifier_rules.items():
+        identifier_nodes.add(root)
+        for label in labels & tags:
+            branch = {label}
+            cursor = label
+            while cursor != root and cursor in parents:
+                cursor = parents[cursor]
+                branch.add(cursor)
+            if cursor == root:
+                identifier_nodes.update(branch)
+
     nodes = []
     for child in sorted(tags):
         chain = [child]
@@ -82,7 +104,7 @@ def read_rules(source, major, legacy):
             assert ancestor not in chain, chain
             chain.append(ancestor)
         root_ifc = parents[chain[-1]]
-        suffix = {"IfcBuilding": "建筑", "IfcSpace": "空间", "IfcSystem": "系统",
+        suffix = {"IfcBuilding": "建筑", "IfcSpace": "空间", "IfcSpatialElement": "空间", "IfcSystem": "系统",
                   "IfcDistributionSystem": "系统", "IfcBuildingStorey": "空间"}.get(root_ifc, "构件")
         fields = {}
         for ancestor in reversed(chain):
@@ -100,6 +122,8 @@ def read_rules(source, major, legacy):
                 rule["example"] = EXAMPLES[prop]
         node = {"name": child, "major": major, "parent": parents[child] if parents[child] in tags else "",
                 "identifier": "深圳" + suffix + "标识", "attrs": [fields[key] for key in sorted(fields)]}
+        if child in identifier_nodes:
+            node["identifierRequired"] = True
         if child in ALIASES and major == MAJORS["通风空调_燃气"]:
             node["aliases"] = ALIASES[child]
         nodes.append(node)

@@ -25,6 +25,7 @@ namespace PlugHub.ShenzhenParameters
             _model = model;
             _checkedItems = new HashSet<ModelItem>(selected ? model : Enumerable.Empty<ModelItem>());
             InitializeComponent();
+            WindowTheme.Apply(this);
             StandardName.Text = "当前标准：" + standard.Name;
             MajorPicker.ItemsSource = ShenzhenStandard.Majors;
             MajorPicker.SelectedIndex = 0;
@@ -66,9 +67,8 @@ namespace PlugHub.ShenzhenParameters
             {
                 var nodes = NodesForMajor();
                 string major = (string)MajorPicker.SelectedItem;
-                bool hvac = major == ShenzhenStandard.Majors[0];
-                var names = _model.Select(item => (item.Family, item.Type, item.Identifier,
-                    Ancestor: hvac ? item.HvacAncestor : null, item.MatchContext)).ToArray();
+                var names = _model.Select(item => (item.Family, Type: item.ClassificationType, item.Identifier,
+                    Ancestor: item.RuleAncestor(major), item.MatchContext)).ToArray();
 
                 var matches = await Task.Run(() =>
                 {
@@ -174,19 +174,35 @@ namespace PlugHub.ShenzhenParameters
 
         private void CorrectMatch(object sender, RoutedEventArgs e)
         {
-            if (!(ModelTree.SelectedItem is ModelNode selection) || !(selection.Item is ModelItem item))
+            var targets = CorrectionTargets();
+            if (targets.Length == 0)
                 return;
+            var item = targets[0];
             var dialog = new ClassificationWindow(NodesForMajor().Where(node => node.Identifier == item.Identifier),
                 item.Type, item.Match, item.Candidates) { Owner = this };
             if (dialog.ShowDialog() != true)
                 return;
             try
             {
-                item.ManualMatch = dialog.Selection;
-                _parameters.Inspect(item);
+                foreach (var target in targets)
+                {
+                    target.ManualMatch = dialog.Selection;
+                    _parameters.Inspect(target);
+                }
                 RefreshPreview();
             }
             catch (Exception ex) { ShowError(ex); }
+        }
+
+        private ModelItem[] CorrectionTargets()
+        {
+            if (!(ModelTree.SelectedItem is ModelNode selection))
+                return Array.Empty<ModelItem>();
+            if (selection.Item != null)
+                return new[] { selection.Item };
+            return selection.Children.Count > 0 && selection.Children.All(child => child.Item != null)
+                ? selection.Children.Select(child => child.Item!).ToArray()
+                : Array.Empty<ModelItem>();
         }
 
         private void RunAssignment(object sender, RoutedEventArgs e)
@@ -199,10 +215,12 @@ namespace PlugHub.ShenzhenParameters
                 foreach (var item in items.Where(row => row.Match != null))
                 {
                     var node = item.Match!;
-                    if (!item.IdentifierWritten && !string.IsNullOrWhiteSpace(node.Code))
-                        requests.Add(new ParameterWrite(item, node.Identifier, Autodesk.Revit.DB.ParameterType.Text, node.Code!));
-                    requests.AddRange(item.Attributes.Where(state => state.NeedsCopy)
-                        .Select(state => new ParameterWrite(state, state.Value!)));
+                    if (node.ChecksIdentifier && !item.IdentifierWritten &&
+                        (!string.IsNullOrWhiteSpace(node.Code) || _parameters.NeedsIdentifierParameter(item)))
+                        requests.Add(new ParameterWrite(item, node.Identifier, Autodesk.Revit.DB.ParameterType.Text,
+                            string.IsNullOrWhiteSpace(node.Code) ? null : node.Code));
+                    requests.AddRange(item.Attributes.Where(state => state.NeedsCopy || state.NeedsParameter)
+                        .Select(state => new ParameterWrite(state, state.NeedsCopy ? state.Value : null)));
                 }
 
                 int written = _parameters.Write(requests, "深圳智能赋参", SetProgress);
@@ -211,13 +229,13 @@ namespace PlugHub.ShenzhenParameters
                 RefreshPreview();
                 int completed = items.Count(item => item.IdentifierWritten);
                 int unmatched = items.Count(item => item.Match == null);
-                int identifiers = items.Count(item => !string.IsNullOrWhiteSpace(item.Match?.Code));
+                int identifiers = items.Count(item => item.Match?.ChecksIdentifier == true);
                 int missing = items.Sum(item => item.Attributes.Count(state => state.Issue != null || state.NeedsCopy));
-                string identifierSummary = identifiers > 0 ? $"已写标识 {completed}/{identifiers} 个，" : "";
-                StatusText.Text = $"合计 {items.Count} 个，{identifierSummary}写入 {written} 项，待补属性 {missing} 项。";
+                string identifierSummary = identifiers > 0 ? $"已核对标识 {completed}/{identifiers} 个，" : "";
+                StatusText.Text = $"合计 {items.Count} 个，{identifierSummary}处理成功 {written} 项，待补属性 {missing} 项。";
                 MessageBox.Show(this,
                     $"合计 {items.Count} 个构件\n{identifierSummary}待确认分类 {unmatched} 个\n" +
-                    $"本批写入 {written} 项，待补属性 {missing} 项\n请在属性预览中查看未完成项。",
+                    $"本批处理成功 {written} 项（含创建字段），待补属性 {missing} 项\n请在属性预览中查看未完成项。",
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex) { ShowError(ex); }
@@ -264,11 +282,12 @@ namespace PlugHub.ShenzhenParameters
                 : $"规则范围 {_leaves.Count} 个构件 · 已匹配 {_leaves.Keys.Count(item => item.Match != null)} 个 · 已过滤 {_model.Count - _leaves.Count} 个";
         }
 
-        private static (int Total, int Missing, int Ambiguous) UpdateTree(ModelNode node)
+        private (int Total, int Missing, int Ambiguous) UpdateTree(ModelNode node)
         {
             if (node.Item is ModelItem item)
             {
-                int missing = item.Attributes.Count(state => state.Issue != null || state.NeedsCopy);
+                int missing = item.Attributes.Count(state => state.Issue != null || state.NeedsCopy) +
+                    (_parameters.IdentifierIssue(item) != null ? 1 : 0);
                 node.Label = item.Match == null ? $"{node.Name} · 待确认分类" :
                     $"{node.Name} · {item.Match.Name}" + (missing > 0 ? $" · 待填 {missing}" : "");
                 return (1, missing, item.Match == null ? 1 : 0);
@@ -314,14 +333,15 @@ namespace PlugHub.ShenzhenParameters
                 Summary.Text += " · 候选 " + string.Join(" / ", single.Candidates.Take(5).Select(node => node.Name));
 
             var rows = new List<PreviewRow>();
-            foreach (var group in matched.Where(item => !string.IsNullOrWhiteSpace(item.Match!.Code))
+            foreach (var group in matched.Where(item => item.Match!.ChecksIdentifier)
                 .GroupBy(item => item.Match!.Identifier))
             {
-                var codes = group.Select(item => item.Match!.Code!).Distinct().ToArray();
+                var codes = group.Select(item => item.Match!.Code).OfType<string>().Where(code => code.Trim().Length > 0)
+                    .Distinct().ToArray();
                 var issues = group.Select(_parameters.IdentifierIssue).OfType<string>().Distinct().ToArray();
                 string status = issues.Length > 1 ? $"{issues.Length} 种待处理原因" : issues.FirstOrDefault() ?? "已写入";
                 rows.Add(new PreviewRow(group.Key, "文字 STRING", "", group.Key,
-                    codes.Length > 1 ? $"{codes.Length} 个编码" : codes[0],
+                    codes.Length > 1 ? $"{codes.Length} 个编码" : codes.FirstOrDefault() ?? "",
                     "分类编码", "", status, string.Join("；", issues), issues.Length > 0, issues.Length == 0));
             }
 
@@ -334,10 +354,14 @@ namespace PlugHub.ShenzhenParameters
                 var sources = group.Select(state => state.Source).Distinct().ToArray();
                 var issues = group.Where(state => state.Issue != null).ToArray();
                 int pendingCopies = group.Count(state => state.NeedsCopy);
+                int missingParameters = group.Count(state => state.NeedsParameter);
+                string status = issues.Length > 1 ? $"待处理 {issues.Length} 个" : issues.FirstOrDefault()?.Issue ??
+                    (pendingCopies > 0 ? $"可回填 {pendingCopies} 个" : "已回填");
+                if (missingParameters > 0)
+                    status = $"待建 {missingParameters} · " + status;
                 rows.Add(new PreviewRow(group.Key.Name, group.Key.TypeLabel, group.Key.Unit, string.Join(" / ", sources),
                     values.Length > 1 ? $"不同值 × {values.Length}" : values.FirstOrDefault() ?? "", group.Key.RuleLabel, group.Key.RuleKind,
-                    issues.Length > 1 ? $"待处理 {issues.Length} 个" : issues.FirstOrDefault()?.Issue ??
-                        (pendingCopies > 0 ? $"可回填 {pendingCopies} 个" : "已回填"),
+                    status,
                     string.Join("；", issues.Select(state => state.Issue).Distinct()),
                     issues.Length > 0, issues.Length == 0 && pendingCopies == 0));
             }
@@ -360,7 +384,7 @@ namespace PlugHub.ShenzhenParameters
 
         private void UpdateButtons()
         {
-            CorrectButton.IsEnabled = !_busy && ModelTree.SelectedItem is ModelNode selection && selection.Item != null;
+            CorrectButton.IsEnabled = !_busy && CorrectionTargets().Length > 0;
             AssignButton.IsEnabled = !_busy && _leaves.Keys.Any(item => _checkedItems.Contains(item) && item.Match != null);
             FillButton.IsEnabled = !_busy && _leaves.Keys.Any(item => _checkedItems.Contains(item) &&
                 item.Attributes.Any(state => state.Issue != null || state.NeedsCopy));

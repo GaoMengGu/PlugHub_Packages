@@ -17,6 +17,7 @@ namespace PlugHub.ShenzhenParameters
                 .Select(group => new PropertyGroup(group.Key, group.ToArray())).ToArray();
 
             InitializeComponent();
+            WindowTheme.Apply(this);
             int affected = _groups.SelectMany(group => group.All.States).Select(state => state.Item.Key).Distinct().Count();
             Heading.Text = $"批量填写 · {_groups.Length} 项待补属性 · 涉及 {affected} 个构件";
             FilterGroups();

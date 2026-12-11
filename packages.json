@@ -204,7 +204,7 @@
     },
     {
       "id": "plughub.modules.shenzhen-parameters",
-      "version": "V1.0.2",
+      "version": "V1.0.3",
       "author": "GAOMENGGU",
       "displayName": "土建工具",
       "description": "按深圳施工图 BIM 交付标准匹配构件、赋标识、检查属性并批量补缺。",

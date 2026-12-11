@@ -17,6 +17,7 @@ namespace PlugHub.ShenzhenParameters
             _nodes = nodes.ToArray();
             _candidates = candidates;
             InitializeComponent();
+            WindowTheme.Apply(this);
             Title = "修正分类 · " + modelType;
             Render(selected ?? candidates.FirstOrDefault());
         }
