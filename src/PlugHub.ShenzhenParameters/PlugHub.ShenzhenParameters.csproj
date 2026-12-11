@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Windows.Forms" />
+    <ProjectReference Include="..\..\..\PlugHub\src\PlugHub.Contracts\PlugHub.Contracts.csproj" />
+    <EmbeddedResource Include="Resources\深圳标准包.json" LogicalName="ShenzhenStandard.json" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RevitApiReferenceMode)' == 'Installed'">
+    <Reference Include="RevitAPI" HintPath="$(RevitApiDir)\RevitAPI.dll" Private="false" />
+    <Reference Include="RevitAPIUI" HintPath="$(RevitApiDir)\RevitAPIUI.dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RevitApiReferenceMode)' == 'NuGet'">
+    <PackageReference Include="Autodesk.Revit.SDK" Version="$(RevitApiNuGetVersion)" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>

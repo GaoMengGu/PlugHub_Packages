@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/PlugHub.ShenzhenParameters/ShenzhenStandard.cs" Link="ShenzhenStandard.cs" />
+    <EmbeddedResource Include="../../src/PlugHub.ShenzhenParameters/Resources/深圳标准包.json" LogicalName="ShenzhenStandard.json" />
+  </ItemGroup>
+</Project>

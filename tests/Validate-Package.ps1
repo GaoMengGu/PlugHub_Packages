@@ -397,6 +397,21 @@ else {
         }
     }
 
+    $shenzhenModule = $manifest.modules | Where-Object { $_.id -eq "plughub.modules.shenzhen-parameters" } | Select-Object -First 1
+    if ($shenzhenModule.assembly -ne "dist/PlugHub.ShenzhenParameters.dll") {
+        Add-Failure "Missing Shenzhen parameters module or unexpected assembly"
+    }
+    else {
+        $shenzhenFeature = $shenzhenModule.features | Where-Object { $_.id -eq "plughub.modules.shenzhen-parameters.assign" } | Select-Object -First 1
+        if ($shenzhenFeature.commandType -ne "PlugHub.ShenzhenParameters.ShenzhenParametersCommand") {
+            Add-Failure "Missing Shenzhen parameters feature or unexpected command type"
+        }
+        else {
+            Require-FeatureIcon $shenzhenFeature "icons/shenzhen-parameters.png"
+        }
+        Require-File $shenzhenModule.assembly
+    }
+
     $gridModule = $manifest.modules | Where-Object { $_.id -eq "plughub.modules.grid-visibility" } | Select-Object -First 1
     if ($null -eq $gridModule) {
         Add-Failure "Missing grid visibility module in packages.json"
