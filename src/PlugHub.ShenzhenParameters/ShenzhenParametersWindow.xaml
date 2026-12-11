@@ -1,0 +1,84 @@
+<Window x:Class="PlugHub.ShenzhenParameters.ShenzhenParametersWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="深圳智能赋参" Width="1130" Height="680" MinWidth="880" MinHeight="530"
+        WindowStartupLocation="CenterOwner" FontFamily="Microsoft YaHei"
+        Loaded="WindowLoaded" Closing="WindowClosing" PreviewKeyDown="WindowKeyDown">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Label Content="专业" Target="{Binding ElementName=MajorPicker}" VerticalAlignment="Center"/>
+                <ComboBox x:Name="MajorPicker" Width="152" VerticalAlignment="Center"
+                          SelectionChanged="MajorChanged" AutomationProperties.Name="专业"/>
+            </StackPanel>
+            <TextBlock x:Name="StandardName" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        </DockPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="3*" MinWidth="210"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="7*" MinWidth="540"/>
+            </Grid.ColumnDefinitions>
+            <GroupBox Header="构件模型树 · 勾选写入范围">
+                <TreeView x:Name="ModelTree" SelectedItemChanged="ModelSelectionChanged"
+                          AutomationProperties.Name="构件模型树" BorderThickness="0"
+                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                    <TreeView.ItemContainerStyle>
+                        <Style TargetType="TreeViewItem">
+                            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
+                        </Style>
+                    </TreeView.ItemContainerStyle>
+                    <TreeView.ItemTemplate>
+                        <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                            <CheckBox Content="{Binding Label}" IsChecked="{Binding IsChecked, Mode=OneWay}"
+                                      Click="TreeCheckClicked" AutomationProperties.Name="{Binding Name}"/>
+                        </HierarchicalDataTemplate>
+                    </TreeView.ItemTemplate>
+                </TreeView>
+            </GroupBox>
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext"/>
+            <DockPanel Grid.Column="2">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <Button x:Name="CorrectButton" Content="修正分类…" DockPanel.Dock="Right"
+                            Padding="12,5" Margin="8,0,0,0" Click="CorrectMatch"/>
+                    <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DataGrid x:Name="PreviewGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                          EnableRowVirtualization="True" SelectionMode="Single" SelectionUnit="FullRow"
+                          CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
+                          AutomationProperties.Name="标准属性预览">
+                    <DataGrid.RowStyle>
+                        <Style TargetType="DataGridRow">
+                            <Setter Property="ToolTip" Value="{Binding Details}"/>
+                        </Style>
+                    </DataGrid.RowStyle>
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="属性名" Binding="{Binding Name}" Width="1.2*"/>
+                        <DataGridTextColumn Header="值类型" Binding="{Binding Type}" Width="0.9*"/>
+                        <DataGridTextColumn Header="单位" Binding="{Binding Unit}" Width="0.45*"/>
+                        <DataGridTextColumn Header="映射 Revit 参数" Binding="{Binding Mapping}" Width="1.2*"/>
+                        <DataGridTextColumn Header="值" Binding="{Binding Value}" Width="0.8*"/>
+                        <DataGridTextColumn Header="检查要求" Binding="{Binding Rule}" Width="*"/>
+                        <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="1.25*"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Grid>
+        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="0,10,0,8" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite"/>
+        <DockPanel Grid.Row="3">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="FillButton" Content="批量填写…" Padding="12,5" Margin="8,0,0,0" Click="FillMissing"/>
+                <Button x:Name="AssignButton" Content="智能赋参" Padding="12,5" Margin="8,0,0,0" Click="RunAssignment"/>
+            </StackPanel>
+            <ProgressBar x:Name="Progress" Height="8" VerticalAlignment="Center" AutomationProperties.Name="处理进度"/>
+        </DockPanel>
+    </Grid>
+</Window>

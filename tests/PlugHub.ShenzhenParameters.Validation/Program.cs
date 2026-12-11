@@ -34,10 +34,15 @@ internal static class Program
         Check(matcher.Match("其他族", "矩形风管三通_法兰", element).Single().Name == "风管三通", "包含标准关键词");
         Check(matcher.Match("风管附件", "分流三通", element, "通风管道附件", "风管三通").Single().Name == "风管三通", "风管接头关键词");
         Check(matcher.Match("矩形风管", "镀锌钢板 0.6", element, "通风管道", duct.Name).Single() == duct, "风管材质关键词");
-        Check(matcher.Suggest("风机", "未知型号", element, null).Length > 0, "未匹配族的分类候选");
-        Check(matcher.Match("其他族", "未收录类型", element).Length == 0, "未知类型待手动修正");
+        Check(matcher.MatchRules("其他族", "未收录类型", element).Length == 0, "没有规则匹配的构件应过滤");
+        Check(matcher.MatchRules("矩形风管", "镀锌钢板 0.6", element, "通风管道", duct.Name).Single() == duct, "保留由上下文匹配的有规则构件");
+        Check(matcher.MatchRules("其他族", duct.Name, element).Single().Attrs.Length == 8, "保留匹配分类的全部继承属性");
         Check(matcher.Match("其他族", "镀锌钢板风管", "深圳系统标识").Length == 0, "标识类别隔离");
         Check(Node("给排水", "板式换热器").Attrs.Length == 0, "专业间同名规则不串用");
+        var plumbingMatcher = new StandardMatcher(standard.Nodes.Where(node => node.Major == "给排水"));
+        Check(plumbingMatcher.MatchRules("其他族", "板式换热器", element).Length == 0, "过滤当前专业没有属性或编码规则的分类");
+        Check(matcher.MatchRules("其他族", "板式换热器", element).Single().Attrs.Any(rule => rule.Name == "换热效率"),
+            "同名构件在有规则的专业仍应保留");
 
         Validate(Rule(hvac, "板式换热器", "换热效率"), new[] { "0", "100", "65.5" }, new[] { "-1", "100.01", "NaN", "65%" });
         Validate(Rule("建筑", "建筑门", "宽度"), new[] { "0.001" }, new[] { "0", "-1" });
@@ -51,7 +56,10 @@ internal static class Program
         using var supplied = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(
             "{\"standardName\":\"测试标准\",\"nodes\":[" + string.Join(",", ShenzhenStandard.Majors.Select(major =>
                 "{\"name\":\"样例\",\"major\":\"" + major + "\",\"identifier\":\"深圳构件标识\",\"code\":\"test-code\",\"attrs\":[]}")) + "]}"));
-        Check(ShenzhenStandard.Read(supplied).Nodes.All(node => node.Code == "test-code"), "有效覆盖包中的分类编码");
+        var overrideNodes = ShenzhenStandard.Read(supplied).Nodes;
+        Check(overrideNodes.All(node => node.Code == "test-code"), "有效覆盖包中的分类编码");
+        var overrideMatcher = new StandardMatcher(overrideNodes.Where(node => node.Major == hvac));
+        Check(overrideMatcher.MatchRules("其他族", "样例", element).Single().Code == "test-code", "保留只有编码规则的构件");
 
         var watch = Stopwatch.StartNew();
         for (int i = 0; i < 3000; i++)

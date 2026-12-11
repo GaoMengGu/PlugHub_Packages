@@ -1,13 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
   <ItemGroup>
-    <Reference Include="System.Drawing" />
     <Reference Include="System.Runtime.Serialization" />
-    <Reference Include="System.Windows.Forms" />
     <ProjectReference Include="..\..\..\PlugHub\src\PlugHub.Contracts\PlugHub.Contracts.csproj" />
     <EmbeddedResource Include="Resources\深圳标准包.json" LogicalName="ShenzhenStandard.json" />
   </ItemGroup>
