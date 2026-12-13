@@ -10,12 +10,14 @@ namespace PlugHub.ShenzhenParameters
     {
         private readonly StandardNode[] _nodes;
         private readonly IReadOnlyCollection<StandardNode> _candidates;
+        private readonly string? _ancestor;
 
         internal ClassificationWindow(IEnumerable<StandardNode> nodes, string modelType, StandardNode? selected,
-            IReadOnlyCollection<StandardNode> candidates)
+            IReadOnlyCollection<StandardNode> candidates, string? ancestor)
         {
             _nodes = nodes.ToArray();
             _candidates = candidates;
+            _ancestor = ancestor;
             InitializeComponent();
             WindowTheme.Apply(this);
             Title = "修正分类 · " + modelType;
@@ -35,7 +37,7 @@ namespace PlugHub.ShenzhenParameters
             string query = SearchBox.Text.Trim();
             var lookup = _nodes.ToLookup(node => node.Parent ?? "");
             ClassificationTree.Items.Clear();
-            foreach (var node in lookup[""])
+            foreach (var node in _ancestor == null ? lookup[""] : _nodes.Where(node => node.Name == _ancestor))
             {
                 var branch = Build(node);
                 if (branch != null)
@@ -48,7 +50,8 @@ namespace PlugHub.ShenzhenParameters
             TreeViewItem? Build(StandardNode node)
             {
                 var children = lookup[node.Name].Select(Build).OfType<TreeViewItem>().ToArray();
-                bool matches = node.HasRules && (query.Length == 0 || ContainsQuery(node.Name) ||
+                bool matches = (node.IsIfcLabel || node.Attrs.Length > 0) &&
+                    (query.Length == 0 || ContainsQuery(node.Name) ||
                     node.Aliases?.Any(ContainsQuery) == true);
                 if (!matches && children.Length == 0)
                     return null;
@@ -71,7 +74,8 @@ namespace PlugHub.ShenzhenParameters
         {
             var node = (ClassificationTree.SelectedItem as TreeViewItem)?.Tag as StandardNode;
             ApplyButton.IsEnabled = node != null;
-            Details.Text = node != null ? $"{node.Attrs.Length + (node.IdentifierRequired ? 1 : 0)} 项参数" :
+            Details.Text = node != null ? $"{node.Attrs.Length} 项属性" +
+                (node.IsIfcLabel ? " · 可写入标识" : node.IdentifierRequired ? " · 标识仍需选择具体标签" : "") :
                 ClassificationTree.Items.Count == 0 ? "没有符合搜索条件的规则分类。" : "";
         }
 

@@ -53,11 +53,14 @@ def property_rule(field, expression):
 def read_rules(source, major, legacy):
     parents, tags, local = {}, set(), {}
     identifier_rules = {}
+    system_labels = set()
     lines = source.splitlines()
     for number, line in enumerate(lines, 1):
         if "标识" in line and "存在且同深圳建筑信息模型语义字典标准保持一致" in line:
             owner, labels = lines[number].split("->类型标签 = ", 1)
             identifier_rules[name(owner)] = set(re.findall(r"'([^']+)'", labels))
+        if line.startswith("需设置系统的机电构件->类型标签 = "):
+            system_labels.update(re.findall(r"'([^']+)'", line))
         inheritance = re.fullmatch(r"(.+) 继承 (.+)", line)
         if inheritance:
             child, parent = map(name, inheritance.groups())
@@ -124,6 +127,11 @@ def read_rules(source, major, legacy):
                 "identifier": "深圳" + suffix + "标识", "attrs": [fields[key] for key in sorted(fields)]}
         if child in identifier_nodes:
             node["identifierRequired"] = True
+            root = next((item for item in chain if item in identifier_rules), None)
+            if child in identifier_rules.get(root, ()):
+                node["ifcLabel"] = True
+                if child in system_labels:
+                    node["requiresSystem"] = True
         if child in ALIASES and major == MAJORS["通风空调_燃气"]:
             node["aliases"] = ALIASES[child]
         nodes.append(node)

@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using PlugHub.ShenzhenParameters;
 
@@ -88,6 +89,35 @@ internal static class Program
         Check(overrideMatcher.MatchRules("其他族", "属性规则", element).Single().Attrs.Single().Name == "材质", "无编码也保留属性创建规则");
         Check(overrideMatcher.MatchRules("其他族", "旧属性规则", element).Single().Attrs.Single().Name == "材质", "旧包中的编码不影响属性规则");
         Check(overrideMatcher.MatchRules("其他族", "test-code", element).Length == 0, "不按编码匹配构件");
+
+        Check(matcher.MatchIfcLabel("镀锌钢板风管", element, "通风管道")?.IfcIdentifier == "[SJG76]镀锌钢板风管",
+            "风管用源规则中文标签导出 IFC 分类关联");
+        Check(matcher.MatchIfcLabel("通风管道", element, null) == null && Node(hvac, "通风管道").Attrs.Length == 8,
+            "风管规则分支可用于创建属性，只有白名单中的标签可写入标识");
+        Check(plumbingMatcher.MatchIfcLabel("三通", element, "管件")?.IfcIdentifier == "[SJG76]三通", "给排水管件标签");
+        Check(plumbingMatcher.MatchRules("沟槽管件", "异径三通 DN100", element, "管件", "三通").Single().Name == "三通",
+            "非标准族名可按管件词给出待确认标签");
+        Check(plumbingMatcher.MatchIfcLabel("给水系统", "深圳系统标识", "给水排水系统")?.IfcIdentifier == "[SJG76]给水系统" &&
+              plumbingMatcher.MatchIfcLabel("给水排水系统", "深圳系统标识", "给水排水系统") == null, "系统使用白名单名称");
+        Check(electricalMatcher.MatchIfcLabel("标准层", "深圳空间标识", "楼层")?.IfcIdentifier == "[SJG76]标准层" &&
+              electricalMatcher.MatchIfcLabel("楼层", "深圳空间标识", "楼层") == null, "楼层只能使用七个规定标签");
+        Check(electricalMatcher.MatchIfcLabel("电缆桥架配件", element, "电缆桥架配件")?.IfcIdentifier == "[SJG76]电缆桥架配件",
+            "桥架配件即使没有普通属性也需要有效标识");
+        Check(ShenzhenStandard.ReadIfcLabel(" [SJG76] 标准层 : 地下二层 ") == "标准层" &&
+              ShenzhenStandard.ReadIfcLabel("[其他体系]标准层") == null &&
+              ShenzhenStandard.ReadIfcLabel("标准层") == null, "识别 IFC 导出字段里的深圳标签并区分其他体系");
+        Check(!StandardMatcher.IsExactName(duct, "矩形风管", "镀锌钢板 0.6") &&
+            StandardMatcher.IsExactName(duct, "风管", "镀锌钢板风管"), "区分精确名称和待确认建议");
+        Check(standard.Nodes.Any(node => node.Major == "给排水" && node.RequiresSystem), "保留给排水系统归属要求");
+        Check(ShenzhenStandard.IfcPropertyType(new[] { Rule(hvac, duct.Name, "矩形风管宽度") }, "Length") == "Length" &&
+              ShenzhenStandard.IfcPropertyType(new[] { Rule(hvac, "一般通用通风机", "风机效率") }, "Number") == "Real" &&
+              ShenzhenStandard.IfcPropertyType(new[] { Rule(hvac, duct.Name, "材质") }, "Text") == "Text",
+            "IFC 映射保留物理长度、实数和文字");
+        using var mapping = new StringWriter();
+        ShenzhenStandard.WriteIfcPropertySet(mapping, new[] { ("材质", "Text"), ("矩形风管宽度", "Length") });
+        Check(mapping.ToString().StartsWith("PropertySet:\tPset_SJG76\tI\tIfcElement", StringComparison.Ordinal) &&
+              mapping.ToString().Contains("\t材质\tText\t材质") && mapping.ToString().Contains("\t矩形风管宽度\tLength\t矩形风管宽度"),
+            "Revit 2020 属性集映射文件保留名称和制表符列");
 
         var watch = Stopwatch.StartNew();
         for (int i = 0; i < 3000; i++)

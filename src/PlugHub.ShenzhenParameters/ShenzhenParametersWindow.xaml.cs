@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -67,14 +68,16 @@ namespace PlugHub.ShenzhenParameters
             {
                 var nodes = NodesForMajor();
                 string major = (string)MajorPicker.SelectedItem;
+                var knownNodes = new HashSet<string>(nodes.Select(node => node.Name));
+                var identifiers = new HashSet<string>(nodes.Where(node => node.IsIfcLabel).Select(node => node.Identifier));
                 var names = _model.Select(item => (item.Family, Type: item.ClassificationType, item.Identifier,
-                    Ancestor: item.RuleAncestor(major), item.MatchContext)).ToArray();
+                    Ancestor: item.RuleAncestor(major), item.MatchContext, Label: _parameters.ReadIfcLabel(item))).ToArray();
 
                 var matches = await Task.Run(() =>
                 {
                     var matcher = new StandardMatcher(nodes);
                     var byType = new Dictionary<(string, string, string, string?), StandardNode[]>();
-                    var results = new StandardNode[names.Length][];
+                    var results = new (StandardNode[] Candidates, StandardNode? Exported)[names.Length];
                     for (int index = 0; index < names.Length; index++)
                     {
                         var row = names[index];
@@ -85,7 +88,7 @@ namespace PlugHub.ShenzhenParameters
                                 row.Ancestor == null ? Array.Empty<string>() : row.MatchContext);
                             byType.Add(key, candidates);
                         }
-                        results[index] = candidates;
+                        results[index] = (candidates, matcher.MatchIfcLabel(row.Label, row.Identifier, row.Ancestor));
                     }
                     return results;
                 });
@@ -94,10 +97,13 @@ namespace PlugHub.ShenzhenParameters
                 for (int index = 0; index < _model.Count; index++)
                 {
                     var item = _model[index];
-                    item.Candidates = matches[index];
+                    item.Candidates = matches[index].Candidates;
+                    item.ExportedMatch = matches[index].Exported;
                     if (item.ManualMatch?.Major != major)
                         item.ManualMatch = null;
-                    if (item.Candidates.Length > 0)
+                    string? ancestor = names[index].Ancestor;
+                    if (item.Candidates.Length > 0 || item.Match != null ||
+                        identifiers.Contains(item.Identifier) && (ancestor == null || knownNodes.Contains(ancestor)))
                     {
                         _parameters.Inspect(item);
                         inScope.Add(item);
@@ -126,7 +132,7 @@ namespace PlugHub.ShenzhenParameters
                 foreach (var family in category.GroupBy(item => item.Family).OrderBy(group => group.Key))
                 {
                     var familyNode = new ModelNode(family.Key, categoryNode);
-                    foreach (var type in family.GroupBy(item => item.Type).OrderBy(group => group.Key))
+                    foreach (var type in family.GroupBy(item => item.ClassificationType).OrderBy(group => group.Key))
                     {
                         var typeNode = new ModelNode(type.Key, familyNode);
                         foreach (var item in type.OrderBy(row => row.Key))
@@ -179,7 +185,7 @@ namespace PlugHub.ShenzhenParameters
                 return;
             var item = targets[0];
             var dialog = new ClassificationWindow(NodesForMajor().Where(node => node.Identifier == item.Identifier),
-                item.Type, item.Match, item.Candidates) { Owner = this };
+                item.ClassificationType, item.Match, item.Candidates, item.RuleAncestor((string)MajorPicker.SelectedItem)) { Owner = this };
             if (dialog.ShowDialog() != true)
                 return;
             try
@@ -214,8 +220,8 @@ namespace PlugHub.ShenzhenParameters
                 var requests = new List<ParameterWrite>();
                 foreach (var item in items.Where(row => row.Match != null))
                 {
-                    if (_parameters.NeedsIdentifierParameter(item))
-                        requests.Add(new ParameterWrite(item, item.Identifier, Autodesk.Revit.DB.ParameterType.Text, null));
+                    if (item.IdentifierStatus.Write is ParameterWrite identifier)
+                        requests.Add(identifier);
                     requests.AddRange(item.Attributes.Where(state => state.NeedsCopy || state.NeedsParameter)
                         .Select(state => new ParameterWrite(state, state.NeedsCopy ? state.Value : null)));
                 }
@@ -225,13 +231,15 @@ namespace PlugHub.ShenzhenParameters
                     _parameters.Inspect(item);
                 RefreshPreview();
                 int unmatched = items.Count(item => item.Match == null);
-                int missingParameters = items.Count(_parameters.NeedsIdentifierParameter) +
-                    items.Sum(item => item.Attributes.Count(state => state.NeedsParameter));
+                int missingIdentifiers = items.Count(item => item.IdentifierStatus.Issue != null);
+                int missingSystems = items.Count(item => item.MissingSystem);
+                int missingParameters = items.Sum(item => item.Attributes.Count(state => state.NeedsParameter));
                 int missing = items.Sum(item => item.Attributes.Count(state => state.Issue != null || state.NeedsCopy));
-                StatusText.Text = $"合计 {items.Count} 个，处理成功 {written} 项，待创建参数 {missingParameters} 项，待补属性 {missing} 项。";
+                StatusText.Text = $"合计 {items.Count} 个，处理成功 {written} 项，待处理标识 {missingIdentifiers} 项，待补属性 {missing} 项。";
                 MessageBox.Show(this,
                     $"合计 {items.Count} 个构件\n待确认分类 {unmatched} 个\n" +
-                    $"本批处理成功 {written} 项（含创建字段）\n待创建参数 {missingParameters} 项，待补属性 {missing} 项\n请在属性预览中查看未完成项。",
+                    $"待处理标识 {missingIdentifiers} 项，待检查系统归属 {missingSystems} 个\n本批处理成功 {written} 项（含创建字段）\n" +
+                    $"待创建属性参数 {missingParameters} 项，待补属性 {missing} 项\n请在属性预览中查看未完成项。",
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex) { ShowError(ex); }
@@ -267,6 +275,30 @@ namespace PlugHub.ShenzhenParameters
             finally { SetBusy(false); }
         }
 
+        private void SaveIfcPropertySet(object sender, RoutedEventArgs e)
+        {
+            var rules = CheckedItems().SelectMany(item => item.Attributes).Select(state => state.Rule).ToArray();
+            if (rules.Length == 0)
+                return;
+            try
+            {
+                using var content = new StringWriter();
+                content.NewLine = "\r\n";
+                _parameters.WriteIfcPropertySet(content, rules);
+                var dialog = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = "保存 Revit IFC 自定义属性集",
+                    Filter = "文本文件 (*.txt)|*.txt",
+                    FileName = "深圳交付-IFC属性集.txt"
+                };
+                if (dialog.ShowDialog(this) != true)
+                    return;
+                File.WriteAllText(dialog.FileName, content.ToString(), new System.Text.UTF8Encoding(true));
+                StatusText.Text = "IFC 属性集已保存。导出 IFC4 时启用“导出用户定义属性集”并选择此文件。";
+            }
+            catch (Exception ex) { ShowError(ex); }
+        }
+
         private void RefreshPreview()
         {
             if (ModelTree.ItemsSource is IEnumerable<ModelNode> roots)
@@ -283,7 +315,7 @@ namespace PlugHub.ShenzhenParameters
             if (node.Item is ModelItem item)
             {
                 int missing = item.Attributes.Count(state => state.Issue != null || state.NeedsCopy || state.NeedsParameter) +
-                    (_parameters.NeedsIdentifierParameter(item) ? 1 : 0);
+                    (item.IdentifierStatus.Issue != null ? 1 : 0) + (item.MissingSystem ? 1 : 0);
                 node.Label = item.Match == null ? $"{node.Name} · 待确认分类" :
                     $"{node.Name} · {item.Match.Name}" + (missing > 0 ? $" · 待处理 {missing}" : "");
                 return (1, missing, item.Match == null ? 1 : 0);
@@ -316,8 +348,7 @@ namespace PlugHub.ShenzhenParameters
             var classifications = matched.Select(item => item.Match!).Distinct().ToArray();
             if (classifications.Length == 1)
                 Summary.Text += $" · {classifications[0].Name}";
-            int totalMissingParameters = matched.Count(_parameters.NeedsIdentifierParameter) +
-                matched.Sum(item => item.Attributes.Count(state => state.NeedsParameter));
+            int totalMissingParameters = matched.Sum(item => item.Attributes.Count(state => state.NeedsParameter));
             int missing = matched.Sum(item => item.Attributes.Count(state => state.Issue != null));
             int pending = matched.Sum(item => item.Attributes.Count(state => state.NeedsCopy));
             if (matched.Length > 0)
@@ -326,13 +357,20 @@ namespace PlugHub.ShenzhenParameters
                 Summary.Text += " · 候选 " + string.Join(" / ", single.Candidates.Take(5).Select(node => node.Name));
 
             var rows = new List<PreviewRow>();
+            int missingSystems = matched.Count(item => item.MissingSystem);
+            if (missingSystems > 0)
+                rows.Add(new PreviewRow("系统归属", "", "", "", "", "机电构件须设置系统", "",
+                    $"待检查 {missingSystems} 个", "Revit 未读到有效的系统归属，请核对模型连接和 IFC 系统关联。",
+                    true, false));
             foreach (var group in matched.Where(item => item.Match!.IdentifierRequired)
                 .GroupBy(item => item.Match!.Identifier))
             {
-                var issues = group.Select(_parameters.IdentifierIssue).OfType<string>().ToArray();
-                string status = issues.Length > 0 ? $"待创建 {issues.Length} 个" : "参数已存在";
-                rows.Add(new PreviewRow(group.Key, "文字 STRING", "", group.Key, "",
-                    "参数存在性", "", status, string.Join("；", issues.Distinct()), issues.Length > 0, issues.Length == 0));
+                var issues = group.Select(item => item.IdentifierStatus.Issue).OfType<string>().ToArray();
+                var values = group.Select(item => item.IdentifierStatus.Value).OfType<string>().Distinct().ToArray();
+                string status = issues.Length > 0 ? $"待处理 {issues.Length} 个" : "Revit 标识已写入";
+                rows.Add(new PreviewRow(group.Key, "文字 STRING", "", "IFC 分类关联",
+                    values.Length > 1 ? $"不同值 × {values.Length}" : values.FirstOrDefault() ?? "",
+                    "IFC 类型标签", "", status, string.Join("；", issues.Distinct()), issues.Length > 0, issues.Length == 0));
             }
 
             foreach (var group in matched.SelectMany(item => item.Attributes).GroupBy(state =>
@@ -378,6 +416,7 @@ namespace PlugHub.ShenzhenParameters
             AssignButton.IsEnabled = !_busy && _leaves.Keys.Any(item => _checkedItems.Contains(item) && item.Match != null);
             FillButton.IsEnabled = !_busy && _leaves.Keys.Any(item => _checkedItems.Contains(item) &&
                 item.Attributes.Any(state => state.Issue != null || state.NeedsCopy));
+            IfcMappingButton.IsEnabled = !_busy && _leaves.Keys.Any(item => _checkedItems.Contains(item) && item.Attributes.Count > 0);
         }
 
         private void SetProgress(int count, int total)

@@ -159,6 +159,8 @@
                               SelectionChanged="MajorChanged" AutomationProperties.Name="专业"/>
                     <Button x:Name="FillButton" Content="批量填写"
                             Margin="10,0,0,0" Click="FillMissing"/>
+                    <Button x:Name="IfcMappingButton" Content="保存 IFC 属性集"
+                            Margin="10,0,0,0" Click="SaveIfcPropertySet"/>
                     <Button x:Name="AssignButton" Content="智能赋参" Style="{DynamicResource PrimaryButton}"
                             Margin="10,0,0,0" Click="RunAssignment"/>
                 </StackPanel>

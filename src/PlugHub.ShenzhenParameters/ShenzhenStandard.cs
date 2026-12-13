@@ -13,6 +13,8 @@ namespace PlugHub.ShenzhenParameters
     internal sealed class ShenzhenStandard
     {
         internal const string FileName = "深圳标准包.json";
+        internal const string IfcClassificationParameter = "ClassificationCode(10)";
+        internal const string IfcClassificationPrefix = "[SJG76]";
         internal static readonly string[] Majors = { "通风空调·燃气", "给排水", "电气·智能化", "建筑", "结构", "总图" };
         internal static readonly string[] Identifiers = { "深圳构件标识", "深圳空间标识", "深圳建筑标识", "深圳系统标识" };
 
@@ -35,7 +37,7 @@ namespace PlugHub.ShenzhenParameters
 
             using var local = File.OpenRead(OverridePath);
             var standard = Read(local);
-            if (standard.Name == embedded.Name && !standard.Nodes.Any(node => node.IdentifierRequired))
+            if (standard.Name == embedded.Name && !standard.Nodes.Any(node => node.IsIfcLabel))
                 standard.ApplyIdentifierRules(embedded);
             return standard;
         }
@@ -48,9 +50,47 @@ namespace PlugHub.ShenzhenParameters
                 {
                     node.IdentifierRequired = source.IdentifierRequired;
                     node.Identifier = source.Identifier;
+                    node.IsIfcLabel = source.IsIfcLabel;
+                    node.RequiresSystem = source.RequiresSystem;
                 }
             Nodes = Nodes.Concat(embedded.Nodes.Where(node => !current.ContainsKey((node.Major, node.Name)) &&
                 node.Parent == "楼层" && current.ContainsKey((node.Major, "楼层")))).ToArray();
+        }
+
+        internal static string? ReadIfcLabel(string? value)
+        {
+            value = value?.Trim();
+            if (value == null || !value.StartsWith(IfcClassificationPrefix, StringComparison.Ordinal))
+                return null;
+            string label = value.Substring(IfcClassificationPrefix.Length);
+            int description = label.LastIndexOf(':');
+            return (description < 0 ? label : label.Substring(0, description)).Trim();
+        }
+
+        internal static string IfcPropertyType(IEnumerable<StandardAttribute> rules, string? boundType)
+        {
+            var field = rules.First();
+            if (rules.Any(rule => rule.IsNumeric != field.IsNumeric))
+                throw new InvalidOperationException($"「{field.Name}」有不同的规则值类型，无法使用同一 IFC 映射。");
+            bool length = rules.Any(rule => rule.DisplayUnit == "mm");
+            if (!field.IsNumeric && (boundType == null || boundType == "Text"))
+                return "Text";
+            if (field.IsNumeric && (boundType == "Length" || boundType == null && length))
+                return "Length";
+            if (field.IsNumeric && !length && (boundType == "Number" || boundType == null))
+                return "Real";
+            if (field.IsNumeric && !length && boundType == "Integer" && rules.All(rule => rule.IsNumber))
+                return "Integer";
+            throw new InvalidOperationException($"「{field.Name}」的项目参数类型或单位与 IFC 映射不兼容。");
+        }
+
+        internal static void WriteIfcPropertySet(TextWriter writer, (string Name, string Type)[] properties)
+        {
+            if (properties.Any(row => row.Name.IndexOfAny(new[] { '\t', '\r', '\n' }) >= 0))
+                throw new InvalidOperationException("IFC 属性名称包含制表符或换行。");
+            writer.WriteLine("PropertySet:\tPset_SJG76\tI\tIfcElement,IfcSpace,IfcBuildingStorey,IfcSystem,IfcBuilding");
+            foreach (var property in properties)
+                writer.WriteLine($"\t{property.Name}\t{property.Type}\t{property.Name}");
         }
 
         internal static ShenzhenStandard Read(Stream stream)
@@ -71,7 +111,9 @@ namespace PlugHub.ShenzhenParameters
                 foreach (var node in nodes)
                 {
                     if (!Identifiers.Contains(node.Identifier) || node.Attrs == null ||
-                        node.Attrs.Any(attr => attr == null || Identifiers.Contains(attr.Name) || !attr.IsSupported()) ||
+                        (node.IsIfcLabel && (!node.IdentifierRequired || node.Name.IndexOfAny(new[] { '\r', '\n', '\t', ':' }) >= 0)) ||
+                        node.Attrs.Any(attr => attr == null || Identifiers.Contains(attr.Name) ||
+                            attr.Name == IfcClassificationParameter || !attr.IsSupported()) ||
                         node.Attrs.Select(attr => attr.Name).Distinct(StringComparer.Ordinal).Count() != node.Attrs.Length)
                         throw new InvalidDataException(major + " / " + node.Name + "含不支持或重复的属性规则。");
 
@@ -105,12 +147,18 @@ namespace PlugHub.ShenzhenParameters
         public string Identifier { get; internal set; } = "";
         [DataMember(Name = "identifierRequired", EmitDefaultValue = false)]
         public bool IdentifierRequired { get; internal set; }
+        [DataMember(Name = "ifcLabel", EmitDefaultValue = false)]
+        public bool IsIfcLabel { get; internal set; }
+        [DataMember(Name = "requiresSystem", EmitDefaultValue = false)]
+        public bool RequiresSystem { get; internal set; }
         [DataMember(Name = "aliases")]
         public string[]? Aliases { get; private set; }
         [DataMember(Name = "attrs", IsRequired = true)]
         public StandardAttribute[] Attrs { get; private set; } = Array.Empty<StandardAttribute>();
 
         internal bool HasRules => Attrs.Length > 0 || IdentifierRequired;
+
+        internal string? IfcIdentifier => IsIfcLabel ? ShenzhenStandard.IfcClassificationPrefix + Name : null;
     }
 
     [DataContract]
@@ -284,6 +332,13 @@ namespace PlugHub.ShenzhenParameters
                 return matched;
             return new[] { fallback };
         }
+
+        internal StandardNode? MatchIfcLabel(string? label, string identifier, string? ancestor) =>
+            label != null && _byName.TryGetValue(label, out var node) &&
+            node.IsIfcLabel && node.Identifier == identifier && IsDescendant(node, ancestor) ? node : null;
+
+        internal static bool IsExactName(StandardNode node, string family, string type) =>
+            Normalize(node.Name) == Normalize(type) || Normalize(node.Name) == Normalize(family);
 
         private bool IsDescendant(StandardNode node, string? ancestor)
         {
