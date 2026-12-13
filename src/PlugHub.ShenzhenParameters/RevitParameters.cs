@@ -22,13 +22,11 @@ namespace PlugHub.ShenzhenParameters
             CategoryId = (BuiltInCategory)element.Category.Id.IntegerValue;
             Family = type?.FamilyName ?? Category;
             Type = type?.Name ?? element.Name ?? Category;
-            ClassificationType = element switch
-            {
-                Autodesk.Revit.DB.Architecture.Room room => room.get_Parameter(BuiltInParameter.ROOM_NAME)?.AsString() ?? Type,
-                Autodesk.Revit.DB.Mechanical.Space space => space.get_Parameter(BuiltInParameter.SPACE_NAME_PARAM)?.AsString() ?? Type,
-                Level => element.Name,
-                _ => Type
-            };
+            ClassificationType = Type;
+            if (element is SpatialElement)
+                ClassificationType = element.get_Parameter(BuiltInParameter.ROOM_NAME)?.AsString() ?? Type;
+            else if (element is Level)
+                ClassificationType = element.Name;
             Identifier = element is SpatialElement || element is Level ? "深圳空间标识" :
                 element is MEPSystem || element is ElectricalSystem ? "深圳系统标识" :
                 element is ProjectInfo ? "深圳建筑标识" : "深圳构件标识";
