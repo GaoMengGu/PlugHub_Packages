@@ -50,8 +50,9 @@
                     <CheckBox x:Name="HideAssigned" Content="隐藏已赋值" VerticalAlignment="Center" Margin="3,0,0,4"
                               Checked="AssignedFilterChanged" Unchecked="AssignedFilterChanged"/>
                 </WrapPanel>
-                <TreeView x:Name="ModelTree" SelectedItemChanged="ModelSelectionChanged"
+                <TreeView x:Name="ModelTree" SelectedItemChanged="ModelSelectionChanged" PreviewKeyDown="ModelTreeKeyDown"
                           AutomationProperties.Name="构件模型树" BorderThickness="0" Background="Transparent"
+                          AutomationProperties.HelpText="Shift 选择连续节点，Ctrl 增减节点，Ctrl 加空格切换当前节点"
                           Margin="6,0,0,6"
                           VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                     <TreeView.ItemContainerStyle>
@@ -65,7 +66,21 @@
                             <StackPanel Orientation="Horizontal">
                                 <CheckBox IsChecked="{Binding IsChecked, Mode=OneWay}" VerticalAlignment="Center"
                                           Click="TreeCheckClicked" AutomationProperties.Name="{Binding Name}"/>
-                                <TextBlock Text="{Binding Label}" Margin="3,0,0,0" VerticalAlignment="Center"/>
+                                <Border Padding="4,1" Margin="3,0,0,0" CornerRadius="3"
+                                        PreviewMouseLeftButtonDown="SelectTreeLabel">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsInSelection}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource ChipBrush}"/>
+                                                    <Setter Property="AutomationProperties.ItemStatus" Value="已选中"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding Label}" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                </Border>
                             </StackPanel>
                         </HierarchicalDataTemplate>
                     </TreeView.ItemTemplate>
@@ -75,7 +90,7 @@
                           Background="{DynamicResource BorderBrush}" AutomationProperties.Name="调整构件树宽度"/>
             <DockPanel Grid.Column="2" Margin="14,10,14,12">
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                    <Button x:Name="CorrectButton" Content="修正分类…" DockPanel.Dock="Right"
+                    <Button x:Name="CorrectButton" Content="浏览分类…" DockPanel.Dock="Right"
                             Margin="8,0,0,0" Click="CorrectMatch"/>
                     <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center"/>
                 </DockPanel>
@@ -148,6 +163,7 @@
                                             </TextBox.Style>
                                         </TextBox>
                                         <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Draft, Mode=TwoWay}"
+                                                  IsTextSearchEnabled="True" MaxDropDownHeight="320"
                                                   AutomationProperties.Name="{Binding Name}">
                                             <ComboBox.Style>
                                                 <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">

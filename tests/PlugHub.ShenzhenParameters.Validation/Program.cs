@@ -131,6 +131,25 @@ internal static class Program
         Check(drafts.Get(hvac, 11, "矩形风管宽度", "mm") == null &&
               drafts.Get(hvac, 12, "矩形风管宽度", "mm") == "600", "仅清理已提交的草稿");
 
+        var selection = new TreeSelection<string>();
+        var visible = new[] { "风管", "矩形风管", "圆形风管", "标高" };
+        selection.Select("矩形风管", false, false, visible);
+        selection.Select("标高", true, false, visible);
+        Check(selection.Nodes.ToHashSet().SetEquals(new[] { "矩形风管", "圆形风管", "标高" }), "Shift 选取可见的连续范围");
+        selection.Select("圆形风管", false, true, visible);
+        selection.Select("风管", false, true, visible);
+        Check(selection.Nodes.ToHashSet().SetEquals(new[] { "风管", "矩形风管", "标高" }), "Ctrl 增减非连续节点");
+        selection.Select("标高", true, false, new[] { "标高" });
+        Check(selection.Nodes.SequenceEqual(new[] { "标高" }), "锚点隐藏时以当前节点开始新范围");
+        selection.Clear();
+        Check(selection.Nodes.Count == 0, "重建模型树清空旧节点引用");
+        var storeyLabels = electricalMatcher.IfcLabels("深圳空间标识", "楼层").Select(node => node.Name).ToArray();
+        Check(storeyLabels.Length == 7 && storeyLabels.Contains("标准层") && !storeyLabels.Contains("楼层"),
+            "右侧楼层标识只提供检测规则允许的七类标签");
+        var pipeFittingLabels = plumbingMatcher.IfcLabels("深圳构件标识", "管件").Select(node => node.Name).ToArray();
+        Check(pipeFittingLabels.Contains("三通") && !pipeFittingLabels.Contains("标准层") && !pipeFittingLabels.Contains("水管道"),
+            "右侧标识选择限制在所属对象的规则分支");
+
         var watch = Stopwatch.StartNew();
         for (int i = 0; i < 3000; i++)
             Check(matcher.Match("风管", "镀锌钢板风管-" + i, element).Single() == duct, "3000 个名称匹配");

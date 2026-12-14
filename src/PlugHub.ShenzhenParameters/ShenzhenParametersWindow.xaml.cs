@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace PlugHub.ShenzhenParameters
 {
@@ -18,9 +19,12 @@ namespace PlugHub.ShenzhenParameters
         private readonly HashSet<ModelItem> _checkedItems;
         private readonly Dictionary<ModelItem, ModelNode> _leaves = new Dictionary<ModelItem, ModelNode>();
         private readonly PropertyDrafts _drafts = new PropertyDrafts();
+        private readonly TreeSelection<ModelNode> _selection = new TreeSelection<ModelNode>();
         private readonly Dictionary<(string Major, ModelItem Item), StandardNode> _manualMatches =
             new Dictionary<(string, ModelItem), StandardNode>();
         private List<ModelItem> _inScope = new List<ModelItem>();
+        private StandardMatcher? _matcher;
+        private bool _settingTreeSelection;
         private bool _busy;
 
         internal ShenzhenParametersWindow(ShenzhenStandard standard, RevitParameters parameters, List<ModelItem> model, bool selected)
@@ -65,6 +69,7 @@ namespace PlugHub.ShenzhenParameters
         private async Task MatchAsync()
         {
             SetBusy(true, "正在匹配分类…");
+            _selection.Clear();
             ModelTree.ItemsSource = null;
             _leaves.Clear();
             _inScope.Clear();
@@ -77,9 +82,10 @@ namespace PlugHub.ShenzhenParameters
                 var names = _model.Select(item => (item.Family, Type: item.ClassificationType, item.Identifier,
                     Ancestor: item.RuleAncestor(major), item.MatchContext, Label: _parameters.ReadIfcLabel(item))).ToArray();
 
+                var matcher = new StandardMatcher(nodes);
+                _matcher = matcher;
                 var matches = await Task.Run(() =>
                 {
-                    var matcher = new StandardMatcher(nodes);
                     var byType = new Dictionary<(string, string, string, string?), StandardNode[]>();
                     var results = new (StandardNode[] Candidates, StandardNode? Exported)[names.Length];
                     for (int index = 0; index < names.Length; index++)
@@ -130,6 +136,7 @@ namespace PlugHub.ShenzhenParameters
         private void BuildTree()
         {
             var selectedItem = (ModelTree.SelectedItem as ModelNode)?.Item;
+            _selection.Clear();
             _leaves.Clear();
             var items = _inScope.Where(item => HideAssigned.IsChecked != true || !IsAssigned(item));
             var roots = new List<ModelNode>();
@@ -158,6 +165,8 @@ namespace PlugHub.ShenzhenParameters
             if (selectedItem != null && _leaves.TryGetValue(selectedItem, out var selectedLeaf))
             {
                 selectedLeaf.IsSelected = true;
+                selectedLeaf.IsInSelection = true;
+                _selection.Select(selectedLeaf, false, false, Array.Empty<ModelNode>());
                 for (var parent = selectedLeaf.Parent; parent != null; parent = parent.Parent)
                     parent.IsExpanded = true;
             }
@@ -165,6 +174,8 @@ namespace PlugHub.ShenzhenParameters
             {
                 roots[0].IsExpanded = true;
                 roots[0].IsSelected = true;
+                roots[0].IsInSelection = true;
+                _selection.Select(roots[0], false, false, Array.Empty<ModelNode>());
             }
             ModelTree.ItemsSource = roots;
         }
@@ -267,8 +278,9 @@ namespace PlugHub.ShenzhenParameters
 
         private ModelItem[] CorrectionTargets()
         {
-            if (!(ModelTree.SelectedItem is ModelNode selection))
+            if (_selection.Nodes.Count != 1)
                 return Array.Empty<ModelItem>();
+            var selection = _selection.Nodes.Single();
             if (selection.Item != null)
                 return new[] { selection.Item };
             return selection.Children.Count > 0 && selection.Children.All(child => child.Item != null)
@@ -410,22 +422,72 @@ namespace PlugHub.ShenzhenParameters
             return (total, missingCount, ambiguous);
         }
 
-        private void ModelSelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e) => ShowPreview();
+        private void ModelSelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+        {
+            if (!_settingTreeSelection && e.NewValue is ModelNode node)
+                SelectNode(node, Keyboard.Modifiers & ModifierKeys.Shift);
+        }
+
+        private void SelectTreeLabel(object sender, MouseButtonEventArgs e)
+        {
+            if (!(((FrameworkElement)sender).DataContext is ModelNode node))
+                return;
+            _settingTreeSelection = true;
+            try
+            {
+                for (DependencyObject? element = (FrameworkElement)sender; element != null; element = VisualTreeHelper.GetParent(element))
+                {
+                    if (!(element is TreeViewItem row))
+                        continue;
+                    row.Focus();
+                    row.SetCurrentValue(TreeViewItem.IsSelectedProperty, true);
+                    if (e.ClickCount == 2 && Keyboard.Modifiers == ModifierKeys.None && row.HasItems)
+                        row.SetCurrentValue(TreeViewItem.IsExpandedProperty, !row.IsExpanded);
+                    break;
+                }
+            }
+            finally { _settingTreeSelection = false; }
+            SelectNode(node, Keyboard.Modifiers);
+            e.Handled = true;
+        }
+
+        private void ModelTreeKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Space && Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
+                ModelTree.SelectedItem is ModelNode node)
+            {
+                SelectNode(node, Keyboard.Modifiers);
+                e.Handled = true;
+            }
+        }
+
+        private void SelectNode(ModelNode node, ModifierKeys modifiers)
+        {
+            var previous = _selection.Nodes.ToArray();
+            bool extend = modifiers.HasFlag(ModifierKeys.Shift);
+            var rows = ModelTree.ItemsSource as IEnumerable<ModelNode>;
+            _selection.Select(node, extend, modifiers.HasFlag(ModifierKeys.Control),
+                extend && rows != null ? rows.SelectMany(root => root.DescendantsAndSelf(visibleOnly: true)) : Array.Empty<ModelNode>());
+            foreach (var row in previous.Concat(_selection.Nodes))
+                row.IsInSelection = _selection.Contains(row);
+            ShowPreview();
+        }
 
         private void ShowPreview()
         {
             UpdateButtons();
-            if (!(ModelTree.SelectedItem is ModelNode selection))
+            if (_selection.Nodes.Count == 0)
             {
                 PreviewGrid.ItemsSource = null;
                 Summary.Text = "";
                 return;
             }
 
-            var selected = selection.DescendantsAndSelf().Select(node => node.Item).OfType<ModelItem>().ToArray();
+            var selected = _selection.Nodes.SelectMany(node => node.DescendantsAndSelf())
+                .Select(node => node.Item).OfType<ModelItem>().Distinct().ToArray();
             var matched = selected.Where(item => item.Match != null).ToArray();
-            var editTargets = CorrectionTargets();
-            Summary.Text = $"{selection.Name} · {selected.Length} 个构件 · 已匹配 {matched.Length} 个";
+            string selectionName = _selection.Nodes.Count == 1 ? _selection.Nodes.Single().Name : $"已选 {_selection.Nodes.Count} 个节点";
+            Summary.Text = $"{selectionName} · {selected.Length} 个构件 · 已匹配 {matched.Length} 个";
             var classifications = matched.Select(item => item.Match!).Distinct().ToArray();
             if (classifications.Length == 1)
                 Summary.Text += $" · {classifications[0].Name}";
@@ -434,7 +496,7 @@ namespace PlugHub.ShenzhenParameters
             int pending = matched.Sum(item => item.Attributes.Count(state => state.NeedsCopy));
             if (matched.Length > 0)
                 Summary.Text += $" · 待创建参数 {totalMissingParameters} 项 · 缺项或不合规 {missing} 项 · 可回填 {pending} 项";
-            if (selection.Item is ModelItem single && single.Match == null)
+            if (selected.Length == 1 && selected[0] is ModelItem single && single.Match == null && single.Candidates.Length > 0)
                 Summary.Text += " · 候选 " + string.Join(" / ", single.Candidates.Take(5).Select(node => node.Name));
 
             var rows = new List<PreviewRow>();
@@ -443,39 +505,42 @@ namespace PlugHub.ShenzhenParameters
                 rows.Add(new PreviewRow("系统归属", "", "", "", "", "机电构件须设置系统", "",
                     $"待检查 {missingSystems} 个", "Revit 未读到有效的系统归属，请核对模型连接和 IFC 系统关联。",
                     true, false));
-            foreach (var group in matched.Where(item => item.Match!.IdentifierRequired)
-                .GroupBy(item => item.Match!.Identifier))
+            foreach (var group in selected.Where(item => item.Match == null || item.Match.IdentifierRequired)
+                .GroupBy(item => (item.Identifier, item.Category, Ancestor: item.RuleAncestor(Major))))
             {
                 var issues = group.Select(item => item.IdentifierStatus.Issue).OfType<string>().ToArray();
                 var values = group.Select(item => item.IdentifierStatus.Value).OfType<string>().Distinct().ToArray();
-                string status = issues.Length > 0 ? $"待处理 {issues.Length} 个" : "Revit 标识已写入";
-                bool isStorey = group.All(item => item.Element is Autodesk.Revit.DB.Level);
-                var row = new PreviewRow(isStorey ? group.Key + "（楼层）" : group.Key, "文字 STRING", "", "IFC 分类关联",
+                int pendingLabels = issues.Length + group.Count(item => item.Match == null);
+                string status = pendingLabels > 0 ? $"待处理 {pendingLabels} 个" : "Revit 标识已写入";
+                string qualifier = group.Key.Ancestor == "楼层" ? "楼层" : group.Key.Category;
+                var row = new PreviewRow($"{group.Key.Identifier}（{qualifier}）", "文字 STRING", "", "IFC 分类关联",
                     values.Length > 1 ? $"不同值 × {values.Length}" : values.FirstOrDefault() ?? "",
-                    "IFC 类型标签", "", status, string.Join("；", issues.Distinct()), issues.Length > 0, issues.Length == 0);
-                if (isStorey && editTargets.Length > 0 && editTargets.All(item => item.Element is Autodesk.Revit.DB.Level))
+                    "IFC 类型标签", "", status, string.Join("；", issues.Distinct()), pendingLabels > 0, pendingLabels == 0);
+                var options = _matcher?.IfcLabels(group.Key.Identifier, group.Key.Ancestor)
+                    .OrderBy(node => node.Name).Select(node => node.Name).ToArray();
+                if (options?.Length > 0)
                 {
-                    var options = NodesForMajor().Where(node => node.Parent == "楼层" && node.IsIfcLabel)
-                        .OrderBy(node => node.Name).ToDictionary(node => node.Name);
-                    var drafts = editTargets.Select(item => item.ManualMatch?.Name).Distinct().ToArray();
+                    var targets = group.ToArray();
+                    var drafts = targets.Select(item => item.ManualMatch?.Name).Distinct().ToArray();
                     row.Edit(drafts.Length == 1 ? drafts[0] ?? "" : "", choice =>
                     {
-                        if (options.TryGetValue(choice, out var label))
+                        var label = _matcher?.MatchIfcLabel(choice, group.Key.Identifier, group.Key.Ancestor);
+                        if (label != null)
                         {
                             try
                             {
-                                StageClassification(editTargets, label);
+                                StageClassification(targets, label);
                                 Dispatcher.BeginInvoke(new Action(RefreshPreview));
                             }
                             catch (Exception ex) { ShowError(ex); }
                         }
-                    }, options.Keys.ToArray());
+                    }, options);
                 }
                 rows.Add(row);
             }
 
             foreach (var group in matched.SelectMany(item => item.Attributes).GroupBy(state =>
-                (state.Rule.Name, state.Rule.TypeLabel, state.Unit, state.InputUnit, state.Rule.RuleLabel,
+                (state.Rule.Name, state.Rule.TypeLabel, state.InputUnit, state.Rule.RuleLabel,
                     RuleKind: state.Rule.Enum != null ? "枚举" : state.Rule.Range == null ? "" :
                         state.Rule.IsNumeric ? "值域" : "格式")).OrderBy(group => group.Key.Name))
             {
@@ -493,13 +558,10 @@ namespace PlugHub.ShenzhenParameters
                     status,
                     string.Join("；", issues.Select(state => state.Issue).Distinct()),
                     issues.Length > 0, issues.Length == 0 && pendingCopies == 0);
-                if (editTargets.Length > 0)
-                {
-                    var states = group.ToArray();
-                    var drafts = states.Select(GetDraft).Distinct().ToArray();
-                    string major = Major;
-                    row.Edit(drafts.Length == 1 ? drafts[0] ?? "" : "", value => StageDraft(major, states, value));
-                }
+                var states = group.ToArray();
+                var drafts = states.Select(GetDraft).Distinct().ToArray();
+                string major = Major;
+                row.Edit(drafts.Length == 1 ? drafts[0] ?? "" : "", value => StageDraft(major, states, value));
                 rows.Add(row);
             }
 
@@ -546,6 +608,7 @@ namespace PlugHub.ShenzhenParameters
         private sealed class ModelNode : INotifyPropertyChanged
         {
             private bool _checked;
+            private bool _inSelection;
             private string _label;
 
             internal ModelNode(string name, ModelNode? parent = null, ModelItem? item = null)
@@ -561,6 +624,17 @@ namespace PlugHub.ShenzhenParameters
             public List<ModelNode> Children { get; } = new List<ModelNode>();
             public bool IsExpanded { get; set; }
             public bool IsSelected { get; set; }
+            public bool IsInSelection
+            {
+                get => _inSelection;
+                set
+                {
+                    if (_inSelection == value)
+                        return;
+                    _inSelection = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsInSelection)));
+                }
+            }
             internal ModelNode? Parent { get; }
             internal ModelItem? Item { get; }
 
@@ -584,11 +658,13 @@ namespace PlugHub.ShenzhenParameters
                 }
             }
 
-            internal IEnumerable<ModelNode> DescendantsAndSelf()
+            internal IEnumerable<ModelNode> DescendantsAndSelf(bool visibleOnly = false)
             {
                 yield return this;
+                if (visibleOnly && !IsExpanded)
+                    yield break;
                 foreach (var child in Children)
-                    foreach (var node in child.DescendantsAndSelf())
+                    foreach (var node in child.DescendantsAndSelf(visibleOnly))
                         yield return node;
             }
         }

@@ -337,6 +337,9 @@ namespace PlugHub.ShenzhenParameters
             label != null && _byName.TryGetValue(label, out var node) &&
             node.IsIfcLabel && node.Identifier == identifier && IsDescendant(node, ancestor) ? node : null;
 
+        internal IEnumerable<StandardNode> IfcLabels(string identifier, string? ancestor) =>
+            _byName.Values.Where(node => node.IsIfcLabel && node.Identifier == identifier && IsDescendant(node, ancestor));
+
         internal static bool IsExactName(StandardNode node, string family, string type) =>
             Normalize(node.Name) == Normalize(type) || Normalize(node.Name) == Normalize(family);
 
