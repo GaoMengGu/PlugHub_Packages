@@ -78,9 +78,16 @@ namespace PlugHub.ShenzhenParameters
                 return Element is MEPSystem ? "系统" : HvacAncestor;
             if (major == "给排水")
             {
-                if (CategoryId == BuiltInCategory.OST_PipeCurves) return "水管道";
-                if (CategoryId == BuiltInCategory.OST_PipeFitting) return "管件";
+                if (CategoryId == BuiltInCategory.OST_PipeCurves || CategoryId == BuiltInCategory.OST_FlexPipeCurves)
+                    return "水管道";
                 if (Element is Autodesk.Revit.DB.Plumbing.PipingSystem) return "给水排水系统";
+                // The plumbing rules check top-level IfcElements even when the supplier's
+                // family name is unknown. Pipe fittings can also represent valves or expansion joints.
+                if (Element is FamilyInstance || Element is DirectShape || CategoryId == BuiltInCategory.OST_PipeFitting ||
+                    CategoryId == BuiltInCategory.OST_PipeAccessory || CategoryId == BuiltInCategory.OST_Sprinklers ||
+                    CategoryId == BuiltInCategory.OST_PlumbingFixtures || CategoryId == BuiltInCategory.OST_MechanicalEquipment ||
+                    CategoryId == BuiltInCategory.OST_FabricationPipework || CategoryId == BuiltInCategory.OST_PipeInsulations)
+                    return "构件";
             }
             if (major == "电气·智能化")
             {
@@ -110,12 +117,11 @@ namespace PlugHub.ShenzhenParameters
 
     internal sealed class AttributeState
     {
-        internal AttributeState(ModelItem item, StandardAttribute rule, string target, string? value, string source,
+        internal AttributeState(ModelItem item, StandardAttribute rule, string? value, string source,
             string? issue, bool needsCopy)
         {
             Item = item;
             Rule = rule;
-            Target = target;
             Value = value;
             Source = source;
             Issue = issue;
@@ -124,7 +130,6 @@ namespace PlugHub.ShenzhenParameters
 
         internal ModelItem Item { get; }
         internal StandardAttribute Rule { get; }
-        internal string Target { get; }
         internal string? Value { get; }
         internal string Source { get; }
         internal string? Issue { get; }
@@ -144,8 +149,13 @@ namespace PlugHub.ShenzhenParameters
             Rule = rule;
         }
 
-        internal ParameterWrite(AttributeState state, string? value)
-            : this(state.Item, state.Rule.Name, StorageTypeFor(state.Rule), value, state.Rule) { }
+        internal ParameterWrite(AttributeState state, string? value, bool overwrite = false)
+            : this(state.Item, state.Rule.Name, StorageTypeFor(state.Rule), value, state.Rule)
+        {
+            Overwrite = overwrite;
+        }
+
+        internal bool Overwrite { get; }
 
         internal static ParameterType StorageTypeFor(StandardAttribute rule) => !rule.IsNumeric
             ? ParameterType.Text : rule.DisplayUnit == "mm" ? ParameterType.Length : ParameterType.Number;
@@ -183,15 +193,13 @@ namespace PlugHub.ShenzhenParameters
 
         private readonly Document _document;
         private Dictionary<string, List<BindingInfo>> _bindings;
-        private ParameterTargets _targets;
-        private readonly HashSet<string> _instanceConflicts = new HashSet<string>(StringComparer.Ordinal);
-        private bool _targetsChanged;
+        private readonly Dictionary<string, List<BindingInfo>> _legacy = new Dictionary<string, List<BindingInfo>>(StringComparer.Ordinal);
         private readonly Dictionary<(int, string), string> _writeIssues = new Dictionary<(int, string), string>();
 
         internal RevitParameters(Document document)
         {
             _document = document;
-            _bindings = ReadBindings(out _targets);
+            _bindings = ReadBindings();
         }
 
         internal static List<ModelItem> GetModel(UIDocument uiDocument)
@@ -253,23 +261,25 @@ namespace PlugHub.ShenzhenParameters
             foreach (var rule in node.Attrs)
             {
                 var required = ParameterWrite.StorageTypeFor(rule);
-                if (instanceParameters.TryGetValue(rule.Name, out var named) &&
-                    (named.Length != 1 || named[0].Id.IntegerValue <= 0 || named[0].IsReadOnly ||
-                     named[0].Definition.ParameterType != required) && _instanceConflicts.Add(rule.Name))
-                    _targetsChanged = true;
-                var targetName = TargetName(rule);
-                var target = GetTarget(item.Element, targetName);
+                var target = GetTarget(item.Element, rule.Name, required);
                 var value = ReadValue(target, rule, false, out var targetIssue);
                 string? issue = targetIssue ?? rule.Validate(value);
                 _writeIssues.TryGetValue((item.Key, rule.Name), out var writeIssue);
                 if (target?.HasValue == true && (issue == null || !string.IsNullOrWhiteSpace(value) || targetIssue != null))
                 {
-                    item.Attributes.Add(new AttributeState(item, rule, targetName, value, targetName, writeIssue ?? issue, false));
+                    item.Attributes.Add(new AttributeState(item, rule, value, rule.Name, writeIssue ?? issue, false));
                     continue;
                 }
 
                 string sourceName = rule.SourceName;
-                if (item.Element is Duct duct && type is MEPCurveType ductType &&
+                var legacy = LegacySource(item.Element, rule.Name, required);
+                if (legacy != null)
+                {
+                    value = ReadValue(legacy, rule, false, out var sourceIssue);
+                    sourceName = legacy.Definition.Name;
+                    issue = sourceIssue ?? rule.Validate(value);
+                }
+                else if (item.Element is Duct duct && type is MEPCurveType ductType &&
                     rule.DisplayUnit == "mm" && IsDuctDimension(rule.Name))
                 {
                     value = ReadDuctDimension(duct, ductType.Shape, rule.Name);
@@ -302,24 +312,18 @@ namespace PlugHub.ShenzhenParameters
                 bool needsCopy = issue == null;
                 if (target == null && !needsCopy && writeIssue == null && string.IsNullOrWhiteSpace(value))
                     issue = "缺少参数及有效值";
-                item.Attributes.Add(new AttributeState(item, rule, targetName, value, sourceName, writeIssue ?? issue,
-                    needsCopy) { NeedsParameter = target == null });
+                item.Attributes.Add(new AttributeState(item, rule, value, sourceName, writeIssue ?? issue,
+                    needsCopy) { NeedsParameter = target == null && legacy == null });
             }
         }
 
-        private string TargetName(StandardAttribute rule) => _targets.Resolve(rule.Name,
-            ParameterWrite.StorageTypeFor(rule).ToString(), _instanceConflicts.Contains(rule.Name));
-
-        // A later family can expose a built-in, read-only or incompatible instance field.
-        // Earlier rows must use the same export field even when their own name was clear.
-        internal void AlignTargets(IEnumerable<ModelItem> items)
+        private Parameter? LegacySource(Element element, string name, ParameterType type)
         {
-            if (!_targetsChanged)
-                return;
-            foreach (var item in items)
-                if (item.Attributes.Any(field => field.Target != TargetName(field.Rule)))
-                    Inspect(item);
-            _targetsChanged = false;
+            if (!_legacy.TryGetValue(name, out var entries))
+                return null;
+            return entries.Where(binding => binding.Accepts(type) && binding.AppliesTo(element.Category))
+                .Select(binding => binding.GetParameter(element)).FirstOrDefault(parameter => parameter?.HasValue == true &&
+                    (type != ParameterType.Text || !string.IsNullOrWhiteSpace(parameter.AsString())));
         }
 
         private static bool IsDuctDimension(string name) =>
@@ -355,12 +359,9 @@ namespace PlugHub.ShenzhenParameters
             var properties = states.GroupBy(state => state.Rule.Name, StringComparer.Ordinal)
                 .OrderBy(group => group.Key, StringComparer.Ordinal).Select(group =>
                 {
-                    var sources = group.Select(state => state.Target).Distinct().ToArray();
-                    if (sources.Length > 1)
-                        throw new InvalidOperationException($"「{group.Key}」的导出来源不同，请先对勾选构件执行智能赋参。");
                     var type = ParameterWrite.StorageTypeFor(group.First().Rule);
                     var ifcType = ShenzhenStandard.IfcPropertyType(group.Select(state => state.Rule), type.ToString());
-                    return (Name: group.Key, Type: ifcType, Parameter: sources[0]);
+                    return (Name: group.Key, Type: ifcType);
                 }).ToArray();
             ShenzhenStandard.WriteIfcPropertySet(writer, properties);
         }
@@ -382,7 +383,7 @@ namespace PlugHub.ShenzhenParameters
         {
             if (requests.Count == 0)
                 return Array.Empty<ParameterWrite>();
-            _bindings = ReadBindings(out _targets);
+            _bindings = ReadBindings();
             var application = _document.Application;
             string originalPath = application.SharedParametersFilename;
             string temporaryPath = Path.GetTempFileName();
@@ -404,8 +405,7 @@ namespace PlugHub.ShenzhenParameters
                     options.SetForcedModalHandling(true);
                     options.SetClearAfterRollback(true);
                     transaction.SetFailureHandlingOptions(options);
-                    foreach (var group in requests.GroupBy(request => request.Rule == null
-                        ? request.Name : TargetName(request.Rule), StringComparer.Ordinal))
+                    foreach (var group in requests.GroupBy(request => request.Name, StringComparer.Ordinal))
                     {
                         written.AddRange(WriteGroup(group.Key, group.ToArray(), definitions));
                         processed += group.Count();
@@ -422,7 +422,7 @@ namespace PlugHub.ShenzhenParameters
             {
                 try { application.SharedParametersFilename = originalPath; }
                 finally { File.Delete(temporaryPath); }
-                _bindings = ReadBindings(out _targets);
+                _bindings = ReadBindings();
             }
             return written;
         }
@@ -436,27 +436,15 @@ namespace PlugHub.ShenzhenParameters
                 var written = new List<ParameterWrite>();
                 try
                 {
-                    _bindings.TryGetValue(name, out var existing);
-                    BindingInfo? binding = existing?.Count == 1 ? existing[0] : null;
-                    if (existing != null && (binding == null || !binding.IsInstance))
-                        throw new InvalidOperationException("同名项目参数存在重名或类型绑定冲突");
-                    var types = requests.Select(request => request.Type).Distinct().ToArray();
-                    if (binding == null && types.Contains(ParameterType.Text) && types.Length > 1)
-                        throw new InvalidOperationException("所选分类对同名参数要求不同的数据类型，请分批处理并检查项目参数定义");
-
-                    var type = binding?.Definition.ParameterType ??
-                        (types.Contains(ParameterType.Length) ? ParameterType.Length : types[0]);
+                    var type = requests[0].Type;
+                    if (requests.Any(request => request.Type != type))
+                        throw new InvalidOperationException("所选分类对同名参数要求不同的数据类型，请分批处理");
                     var applicable = new List<ParameterWrite>();
                     var needsBinding = new List<ParameterWrite>();
                     foreach (var request in requests)
                     {
-                        if (!IsCompatible(request, type))
-                        {
-                            SetIssue(request, "目标共享参数类型或单位不兼容");
-                            continue;
-                        }
                         var element = request.Item.Element;
-                        if (GetTarget(element, name) == null)
+                        if (GetTarget(element, name, type) == null)
                         {
                             if (!element.Category.AllowsBoundParameters)
                             {
@@ -467,21 +455,47 @@ namespace PlugHub.ShenzhenParameters
                         }
                         applicable.Add(request);
                     }
-                    var target = needsBinding.Count == 0 ? binding : EnsureBinding(name, type, binding, needsBinding, definitions);
+                    bool replacing = false;
+                    if (needsBinding.Count > 0)
+                    {
+                        replacing = EnsureBinding(name, type, needsBinding, definitions);
+                        _bindings = ReadBindings();
+                    }
                     foreach (var request in applicable)
                     {
-                        var element = request.Item.Element;
-                        var parameter = target?.GetParameter(element) ?? FindInstanceParameter(element, name);
+                        var parameter = GetTarget(request.Item.Element, name, type);
+                        if (replacing && !request.Overwrite && request.Value != null && parameter?.HasValue == true)
+                        {
+                            // Automatic source suggestions must not overwrite a different value just migrated.
+                            var saved = ReadValue(parameter, request.Rule!, false, out _);
+                            if (!string.IsNullOrWhiteSpace(saved) && !request.Rule!.MatchesValue(request.Value, saved))
+                                throw new InvalidOperationException($"构件 {request.Item.Key} 的原值与回填值不同，请手动填写「{name}」");
+                        }
                         string? error = WriteInstance(request, parameter);
                         if (error == null)
                             written.Add(request);
+                        else if (replacing)
+                            throw new InvalidOperationException($"同名参数重建已撤销，构件 {request.Item.Key} · {error}");
                         else
                             SetIssue(request, error);
                     }
                     if (written.Count == 0)
                     {
                         sub.RollBack();
+                        if (needsBinding.Count > 0)
+                            _bindings = ReadBindings();
                         return Array.Empty<ParameterWrite>();
+                    }
+                    if (replacing)
+                    {
+                        _document.Regenerate();
+                        foreach (var request in written.Where(row => row.Value != null))
+                        {
+                            var parameter = GetTarget(request.Item.Element, name, type);
+                            var value = ReadValue(parameter, request.Rule!, false, out var issue);
+                            if (issue != null || !request.Rule!.MatchesValue(request.Value!, value))
+                                throw new InvalidOperationException($"构件 {request.Item.Key} 的值未能读回，已撤销重建");
+                        }
                     }
                     if (sub.Commit() != TransactionStatus.Committed)
                         throw new InvalidOperationException("参数写入未提交");
@@ -489,11 +503,12 @@ namespace PlugHub.ShenzhenParameters
                         _writeIssues.Remove((request.Item.Key, request.Name));
                     return written;
                 }
-                catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException || ex is InvalidOperationException ||
-                                           ex is ArgumentException)
+                catch (Exception ex) when (!(ex is Autodesk.Revit.Exceptions.RegenerationFailedException) &&
+                    (ex is Autodesk.Revit.Exceptions.ApplicationException || ex is InvalidOperationException || ex is ArgumentException))
                 {
                     if (sub.GetStatus() == TransactionStatus.Started)
                         sub.RollBack();
+                    _bindings = ReadBindings();
                     foreach (var request in requests)
                         SetIssue(request, ex.Message);
                     return Array.Empty<ParameterWrite>();
@@ -507,9 +522,8 @@ namespace PlugHub.ShenzhenParameters
             if (request.Rule != null || item.ManualMatch == null)
                 return WriteParameter(request, parameter);
 
-            var named = FindInstanceParameter(item.Element, item.Identifier);
-            if (named == null || named.IsReadOnly || named.Definition.ParameterType != ParameterType.Text ||
-                named.AsString() == item.ManualMatch.Name)
+            var named = FindInstanceParameter(item.Element, item.Identifier, ParameterType.Text);
+            if (named == null || named.AsString() == item.ManualMatch.Name)
                 return WriteParameter(request, parameter);
 
             // Keep an existing Chinese instance field and its IFC label in sync for this element.
@@ -531,7 +545,7 @@ namespace PlugHub.ShenzhenParameters
             var element = request.Item.Element;
             if (parameter == null)
                 return "目标实例参数缺失";
-            if (!IsCompatible(request, parameter.Definition.ParameterType))
+            if (request.Type != parameter.Definition.ParameterType)
                 return "目标实例参数类型或单位不兼容";
             if (request.Rule == null && element.GetParameters(request.Name).Count != 1)
                 return "IFC 导出参数重名";
@@ -552,86 +566,227 @@ namespace PlugHub.ShenzhenParameters
             }
         }
 
-        private BindingInfo EnsureBinding(string name, ParameterType type, BindingInfo? binding,
-            IEnumerable<ParameterWrite> requests, DefinitionGroup definitions)
+        // Called only for categories without an unambiguous instance target. A
+        // same-name binding in another category must not make this one a conflict.
+        private bool EnsureBinding(string name, ParameterType type, List<ParameterWrite> requests, DefinitionGroup definitions)
         {
-            var categories = binding?.Categories.ToDictionary(category => category.Id.IntegerValue) ??
-                new Dictionary<int, Category>();
-            bool extended = false;
-            foreach (var category in requests.Select(request => request.Item.Element.Category))
+            var categories = requests.Select(request => request.Item.Element.Category)
+                .GroupBy(category => category.Id.IntegerValue).Select(group => group.First()).ToList();
+            var existing = _bindings.TryGetValue(name, out var bindings) ? bindings : new List<BindingInfo>();
+            var conflicts = existing.Where(binding => categories.Any(binding.AppliesTo)).ToArray();
+            if (conflicts.Length == 0 && existing.Count == 1 && existing[0].Accepts(type))
             {
-                if (!categories.ContainsKey(category.Id.IntegerValue))
-                {
-                    categories.Add(category.Id.IntegerValue, category);
-                    extended = true;
-                }
+                categories.AddRange(existing[0].Categories);
+                Rebind(existing[0], categories);
+                return false;
             }
-
-            if (binding != null && !extended)
-                return binding;
-            var set = _document.Application.Create.NewCategorySet();
-            foreach (var category in categories.Values)
-                set.Insert(category);
-            var instanceBinding = _document.Application.Create.NewInstanceBinding(set);
-            var map = _document.ParameterBindings;
-            if (binding == null)
+            foreach (var category in categories)
             {
-                Guid guid = ParameterTargets.StableGuid(name);
-                // ClassificationCode slots are fixed by the exporter and cannot use aliases.
-                if (requests.First().Rule == null)
+                var bound = conflicts.Where(binding => binding.AppliesTo(category)).ToArray();
+                if (bound.Length == 1 && bound[0].Accepts(type))
+                    throw new InvalidOperationException($"「{category.Name}」已绑定「{name}」，但构件无法读取该参数");
+            }
+            var rule = requests[0].Rule;
+            if (conflicts.Length > 0 && rule == null)
+                throw new InvalidOperationException("IFC 标识字段绑定冲突，请检查项目参数");
+            var guid = ParameterTargets.AvailableGuid(name, id => SharedParameterElement.Lookup(_document, id) != null);
+            var preserved = new Dictionary<int, object>();
+            bool varies = false;
+            if (conflicts.Length > 0)
+            {
+                var manual = new HashSet<int>(requests.Where(request => request.Overwrite).Select(request => request.Item.Key));
+                foreach (var old in conflicts)
                 {
-                    var slots = new FilteredElementCollector(_document).OfClass(typeof(SharedParameterElement))
-                        .Cast<SharedParameterElement>().Where(element => element.Name == name).ToArray();
-                    if (slots.Length > 1)
-                        throw new InvalidOperationException("IFC 标识字段存在重名共享参数");
-                    guid = slots.FirstOrDefault()?.GuidValue ?? guid;
+                    var affected = categories.Where(old.AppliesTo).ToList();
+                    CheckReferences(old.Definition.Id);
+                    SaveForReplacement(old, affected, rule!, manual, preserved);
+                    varies |= old.IsInstance && old.Definition.VariesAcrossGroups;
                 }
-                var shared = SharedParameterElement.Lookup(_document, guid);
-                Definition definition;
-                if (shared != null)
+                foreach (var old in conflicts)
                 {
-                    definition = shared.GetDefinition();
-                    if (definition.Name != name || definition.ParameterType != type)
-                        throw new InvalidOperationException("项目中存在名称或类型不同的同 GUID 参数");
+                    var remaining = old.Categories.Where(bound => !categories.Any(category => category.Id == bound.Id)).ToList();
+                    if (remaining.Count > 0)
+                        Rebind(old, remaining);
+                    else
+                    {
+                        var id = old.Definition.Id;
+                        if (id.IntegerValue <= 0 || !(_document.GetElement(id) is ParameterElement))
+                            throw new InvalidOperationException("只能重建项目绑定参数");
+                        var deleted = _document.Delete(id);
+                        if (deleted.Count != 1 || !deleted.Contains(id))
+                            throw new InvalidOperationException("删除同名参数会影响其他元素，已撤销重建");
+                    }
                 }
-                else
-                    definition = definitions.Definitions.Create(new ExternalDefinitionCreationOptions(name, type) { GUID = guid });
-                if (!map.Insert(definition, instanceBinding, BuiltInParameterGroup.PG_DATA) &&
-                    (shared == null || !map.ReInsert(definition, instanceBinding, BuiltInParameterGroup.PG_DATA)))
-                    throw new InvalidOperationException("无法创建项目共享参数绑定");
                 _document.Regenerate();
-                var created = SharedParameterElement.Lookup(_document, guid);
-                if (created == null)
-                    throw new InvalidOperationException("未找到新建共享参数");
-                return new BindingInfo(created.GetDefinition(), guid, true);
             }
 
-            // ReInsert can reset existing instance values. Restore any affected values in the same subtransaction.
-            var definitionId = binding.Definition.Id;
-            bool variedAcrossGroups = binding.Definition.VariesAcrossGroups;
-            var original = new FilteredElementCollector(_document)
-                .WherePasses(new ElementMulticategoryFilter(binding.Categories.Select(category => category.Id).ToList()))
-                .WhereElementIsNotElementType().Select(element => (Element: element, Parameter: binding.GetParameter(element)))
-                .Where(row => row.Parameter != null)
-                .Select(row => (row.Element, Value: ReadRaw(row.Parameter!))).ToArray();
-            if (!map.ReInsert(binding.Definition, instanceBinding, binding.Definition.ParameterGroup))
-                throw new InvalidOperationException("无法扩展共享参数绑定");
-            _document.Regenerate();
-            var newDefinition = (_document.GetElement(definitionId) as ParameterElement)?.GetDefinition()
-                ?? throw new InvalidOperationException("扩展绑定后的参数定义不存在");
-            var updated = new BindingInfo(newDefinition, binding.Guid, true);
-            if (newDefinition.VariesAcrossGroups != variedAcrossGroups)
-                newDefinition.SetAllowVaryBetweenGroups(_document, variedAcrossGroups);
-            foreach (var row in original)
-            {
-                var parameter = updated.GetParameter(row.Element);
-                if (parameter == null || (!Equals(row.Value, ReadRaw(parameter)) && !SetRaw(parameter, row.Value)))
-                    throw new InvalidOperationException("扩展绑定无法保留现有值");
-            }
-            return updated;
+            var target = CreateBinding(name, type, guid, categories, definitions, rule == null);
+            if (varies && !target.Definition.VariesAcrossGroups)
+                target.Definition.SetAllowVaryBetweenGroups(_document, true);
+            foreach (var entry in preserved)
+                RestoreValue(target, _document.GetElement(new ElementId(entry.Key)), entry.Value);
+            return conflicts.Length > 0;
         }
 
-        private static bool IsCompatible(ParameterWrite request, ParameterType type) => request.Type == type;
+        private CategorySet CategorySetFor(IEnumerable<Category> categories)
+        {
+            var set = _document.Application.Create.NewCategorySet();
+            foreach (var category in categories)
+                set.Insert(category);
+            return set;
+        }
+
+        private BindingInfo CreateBinding(string name, ParameterType type, Guid guid, List<Category> categories,
+            DefinitionGroup definitions, bool classification)
+        {
+            SharedParameterElement? shared = null;
+            if (classification)
+            {
+                var slots = new FilteredElementCollector(_document).OfClass(typeof(SharedParameterElement))
+                    .Cast<SharedParameterElement>().Where(element => element.Name == name).ToArray();
+                if (slots.Length > 1 || slots.Any(slot => slot.GetDefinition().ParameterType != type))
+                    throw new InvalidOperationException("IFC 标识字段存在重名或类型冲突");
+                shared = slots.FirstOrDefault();
+                guid = shared?.GuidValue ?? guid;
+            }
+            Definition definition = shared != null ? (Definition)shared.GetDefinition() :
+                definitions.Definitions.Create(new ExternalDefinitionCreationOptions(name, type) { GUID = guid });
+            var instanceBinding = _document.Application.Create.NewInstanceBinding(CategorySetFor(categories));
+            var map = _document.ParameterBindings;
+            var group = classification ? BuiltInParameterGroup.PG_DATA : BuiltInParameterGroup.PG_IFC;
+            if (!map.Insert(definition, instanceBinding, group) &&
+                (shared == null || !map.ReInsert(definition, instanceBinding, group)))
+                throw new InvalidOperationException("无法创建项目共享参数绑定");
+            _document.Regenerate();
+            var created = SharedParameterElement.Lookup(_document, guid);
+            if (created == null || created.Name != name || created.GetDefinition().ParameterType != type)
+                throw new InvalidOperationException("未找到新建共享参数");
+            return new BindingInfo(created.GetDefinition(), guid, true);
+        }
+
+        private FilteredElementCollector InCategories(List<Category> categories) =>
+            new FilteredElementCollector(_document)
+                .WherePasses(new ElementMulticategoryFilter(categories.Select(category => category.Id).ToList()));
+
+        // ReInsert can clear the values of retained categories, including type bindings.
+        private void Rebind(BindingInfo binding, List<Category> categories)
+        {
+            var retained = categories.Where(binding.AppliesTo).ToList();
+            var collector = InCategories(retained);
+            var owners = binding.IsInstance ? collector.WhereElementIsNotElementType() : collector.WhereElementIsElementType();
+            var original = owners.Select(element => (Element: element, Parameter: binding.GetParameter(element)))
+                .Where(row => row.Parameter != null)
+                .Select(row => (row.Element, Value: ReadRaw(row.Parameter!))).ToArray();
+            var id = binding.Definition.Id;
+            bool varies = binding.IsInstance && binding.Definition.VariesAcrossGroups;
+            var set = CategorySetFor(categories);
+            var factory = _document.Application.Create;
+            ElementBinding updated = binding.IsInstance ? (ElementBinding)factory.NewInstanceBinding(set) : factory.NewTypeBinding(set);
+            if (!_document.ParameterBindings.ReInsert(binding.Definition, updated, binding.Definition.ParameterGroup))
+                throw new InvalidOperationException("无法调整项目参数绑定");
+            _document.Regenerate();
+            var definition = (_document.GetElement(id) as ParameterElement)?.GetDefinition()
+                ?? throw new InvalidOperationException("调整绑定后的参数定义不存在");
+            if (binding.IsInstance && definition.VariesAcrossGroups != varies)
+                definition.SetAllowVaryBetweenGroups(_document, varies);
+            var result = new BindingInfo(definition, binding.Guid, binding.IsInstance);
+            foreach (var row in original)
+                RestoreValue(result, row.Element, row.Value);
+        }
+
+        private static void RestoreValue(BindingInfo target, Element element, object? value)
+        {
+            var parameter = target.GetParameter(element);
+            if (parameter == null || (!Equals(value, ReadRaw(parameter)) &&
+                (!SetRaw(parameter, value) || !Equals(value, ReadRaw(parameter)))))
+                throw new InvalidOperationException($"无法保留构件 {element.Id.IntegerValue} 的已有值，已撤销绑定变更");
+        }
+
+        private void CheckReferences(ElementId id)
+        {
+            foreach (ViewSchedule schedule in new FilteredElementCollector(_document).OfClass(typeof(ViewSchedule)))
+            {
+                var definition = schedule.Definition;
+                if (UsesField(definition) || definition.HasEmbeddedSchedule && UsesField(definition.EmbeddedDefinition))
+                    throw new InvalidOperationException($"同名参数用于明细表「{schedule.Name}」，已保留原参数");
+            }
+            foreach (ParameterFilterElement filter in new FilteredElementCollector(_document).OfClass(typeof(ParameterFilterElement)))
+            {
+                if (filter.GetElementFilterParameters().Contains(id) ||
+                    filter.GetCategories().Any(category => filter.GetElementFilterParametersForCategory(category).Contains(id)))
+                    throw new InvalidOperationException($"同名参数用于过滤器「{filter.Name}」，已保留原参数");
+            }
+
+            bool UsesField(ScheduleDefinition schedule) =>
+                schedule.GetFieldOrder().Any(field => schedule.GetField(field).ParameterId == id);
+        }
+
+        private void SaveForReplacement(BindingInfo binding, List<Category> affected, StandardAttribute rule,
+            HashSet<int> manual, Dictionary<int, object> values)
+        {
+            var owners = InCategories(affected).WhereElementIsNotElementType();
+            var usedTypes = new HashSet<int>();
+            foreach (var element in owners)
+            {
+                var owner = binding.IsInstance ? element : _document.GetElement(element.GetTypeId());
+                if (owner == null)
+                    continue;
+                if (!binding.IsInstance)
+                    usedTypes.Add(owner.Id.IntegerValue);
+                var parameter = binding.GetParameter(owner);
+                if (parameter == null)
+                    continue;
+                if (parameter.GetAssociatedGlobalParameter() != ElementId.InvalidElementId)
+                    throw new InvalidOperationException($"同名参数关联了全局参数，已保留构件 {owner.Id.IntegerValue} 的绑定");
+                int key = element.Id.IntegerValue;
+                if (manual.Contains(key) || !parameter.HasValue)
+                    continue;
+
+                var value = ReplacementValue(parameter, rule);
+                if (value == null)
+                    continue;
+                if (values.TryGetValue(key, out var previous) && !Equals(value, previous))
+                    throw new InvalidOperationException($"构件 {key} 有多个不同的「{rule.Name}」值，请手动填写该构件");
+                values[key] = value;
+            }
+
+            // A populated type without instances has nowhere to store its value after conversion.
+            if (!binding.IsInstance && InCategories(affected).WhereElementIsElementType()
+                .Any(type => !usedTypes.Contains(type.Id.IntegerValue) && binding.GetParameter(type)?.HasValue == true))
+                throw new InvalidOperationException($"未放置的类型仍有「{rule.Name}」值，已保留原参数");
+        }
+
+        private static object? ReplacementValue(Parameter parameter, StandardAttribute rule)
+        {
+            var type = ParameterWrite.StorageTypeFor(rule);
+            if (parameter.Definition.ParameterType == type)
+                return ReadRaw(parameter);
+            if (parameter.StorageType == StorageType.String)
+            {
+                var text = parameter.AsString();
+                if (string.IsNullOrEmpty(text))
+                    return null;
+                if (type == ParameterType.Text)
+                    return text;
+                if (StandardAttribute.TryNumber(text, out double numeric))
+                    return ToInternalValue(type, numeric);
+            }
+            else
+            {
+                var converted = ReadValue(parameter, rule, true, out var issue);
+                if (issue == null && converted != null)
+                {
+                    if (type == ParameterType.Text)
+                        return converted;
+                    if (StandardAttribute.TryNumber(converted, out double number))
+                        return ToInternalValue(type, number);
+                }
+            }
+            throw new InvalidOperationException($"构件 {parameter.Element.Id.IntegerValue} 的「{rule.Name}」值无法换算，请手动填写");
+        }
+
+        private static double ToInternalValue(ParameterType type, double value) => type == ParameterType.Length
+            ? UnitUtils.ConvertToInternalUnits(value, DisplayUnitType.DUT_MILLIMETERS) : value;
 
         private static object? ReadRaw(Parameter parameter)
         {
@@ -672,8 +827,7 @@ namespace PlugHub.ShenzhenParameters
                 return false;
             if (parameter.StorageType != StorageType.Double)
                 return false;
-            if (request.Type == ParameterType.Length)
-                value = UnitUtils.ConvertToInternalUnits(value, DisplayUnitType.DUT_MILLIMETERS);
+            value = ToInternalValue(request.Type, value);
             return (parameter.HasValue && parameter.AsDouble() == value) || parameter.Set(value);
         }
 
@@ -782,34 +936,31 @@ namespace PlugHub.ShenzhenParameters
             }
         }
 
-        private Parameter? GetTarget(Element element, string name)
+        private Parameter? GetTarget(Element element, string name, ParameterType type)
         {
             if (_bindings.TryGetValue(name, out var bindings))
             {
-                if (bindings.Count != 1 || !bindings[0].IsInstance)
-                    return null;
-                var parameter = bindings[0].GetParameter(element);
-                if (parameter != null)
-                    return parameter;
+                var applicable = bindings.Where(binding => binding.AppliesTo(element.Category)).ToArray();
+                if (applicable.Length > 0)
+                    return applicable.Length == 1 && applicable[0].Accepts(type)
+                        ? applicable[0].GetParameter(element) : null;
             }
-            return FindInstanceParameter(element, name);
+            return FindInstanceParameter(element, name, type);
         }
 
-        private static Parameter? FindInstanceParameter(Element element, string name)
+        private static Parameter? FindInstanceParameter(Element element, string name, ParameterType type)
         {
-            // A family can already expose the field without a project binding. Keep built-ins as sources.
-            var parameters = element.GetParameters(name);
-            if (parameters.Count != 1 || parameters[0].Id.IntegerValue <= 0)
-                return null;
-            var parameter = parameters[0];
-            return parameter.StorageType == StorageType.ElementId || parameter.Definition.ParameterType == ParameterType.YesNo
-                ? null : parameter;
+            // A built-in of the same name is a source only. Loaded families can
+            // provide their own writable instance field without a project binding.
+            var matches = element.GetParameters(name).Where(parameter => parameter.Id.IntegerValue > 0 &&
+                !parameter.IsReadOnly && parameter.Definition.ParameterType == type).ToArray();
+            return matches.Length == 1 ? matches[0] : null;
         }
 
         private void SetIssue(ParameterWrite request, string issue) =>
             _writeIssues[(request.Item.Key, request.Name)] = issue;
 
-        private Dictionary<string, List<BindingInfo>> ReadBindings(out ParameterTargets targets)
+        private Dictionary<string, List<BindingInfo>> ReadBindings()
         {
             var byName = new Dictionary<string, List<BindingInfo>>(StringComparer.Ordinal);
             var iterator = _document.ParameterBindings.ForwardIterator();
@@ -830,16 +981,16 @@ namespace PlugHub.ShenzhenParameters
                     if (!entry.Categories.Any(candidate => candidate.Id == category.Id))
                         entry.Categories.Add(category);
             }
-            var fields = byName.Values.SelectMany(entries => entries).Select(entry =>
-                (entry.Definition.Name, Type: entry.Definition.ParameterType.ToString(), entry.Guid, entry.IsInstance)).ToList();
-            var bound = new HashSet<Guid?>(fields.Select(field => field.Guid));
-            foreach (SharedParameterElement shared in new FilteredElementCollector(_document).OfClass(typeof(SharedParameterElement)))
+            _legacy.Clear();
+            foreach (var field in byName.SelectMany(pair => pair.Value).OrderBy(entry => entry.Definition.Id.IntegerValue))
             {
-                // Loaded family definitions can be present without a project binding.
-                if (!bound.Contains(shared.GuidValue))
-                    fields.Add((shared.Name, shared.GetDefinition().ParameterType.ToString(), shared.GuidValue, false));
+                var name = ParameterTargets.LegacyName(field.Definition.Name, field.Guid);
+                if (name == null)
+                    continue;
+                if (!_legacy.TryGetValue(name, out var entries))
+                    _legacy.Add(name, entries = new List<BindingInfo>());
+                entries.Add(field);
             }
-            targets = new ParameterTargets(fields);
             return byName;
         }
 
@@ -856,8 +1007,13 @@ namespace PlugHub.ShenzhenParameters
             internal Guid? Guid { get; }
             internal bool IsInstance { get; }
             internal List<Category> Categories { get; } = new List<Category>();
-            internal Parameter? GetParameter(Element element) => Guid.HasValue
-                ? element.get_Parameter(Guid.Value) : element.get_Parameter(Definition);
+            internal bool AppliesTo(Category category) => Categories.Any(bound => bound.Id == category.Id);
+            internal bool Accepts(ParameterType type) => IsInstance && Definition.ParameterType == type;
+            internal Parameter? GetParameter(Element element)
+            {
+                var parameter = Guid.HasValue ? element.get_Parameter(Guid.Value) : element.get_Parameter(Definition);
+                return parameter ?? element.GetParameters(Definition.Name).FirstOrDefault(field => field.Id == Definition.Id);
+            }
         }
     }
 }

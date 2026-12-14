@@ -130,7 +130,6 @@ namespace PlugHub.ShenzhenParameters
                 }
                 SetProgress(_model.Count, _model.Count);
                 _inScope = inScope;
-                _parameters.AlignTargets(_inScope);
                 BuildTree();
                 RefreshPreview();
             }
@@ -325,7 +324,6 @@ namespace PlugHub.ShenzhenParameters
                 _parameters.Inspect(item);
                 changed = true;
             }
-            _parameters.AlignTargets(_inScope);
             if (label != null)
                 CheckTargets(targets);
             UpdateButtons();
@@ -339,6 +337,10 @@ namespace PlugHub.ShenzhenParameters
             var writtenLabels = committed.Where(request => request.Rule == null)
                 .ToDictionary(request => request.Item, request => request.Value);
             int written = committed.Count;
+            // A binding change also affects unchecked siblings of the same category.
+            var fields = new HashSet<(Autodesk.Revit.DB.BuiltInCategory, string)>(committed
+                .Where(request => request.Rule != null).Select(request => (request.Item.CategoryId, request.Name)));
+            var refreshed = new HashSet<ModelItem>(items);
             foreach (var item in items)
             {
                 _parameters.ReadIdentifier(item, _matcher!, Major);
@@ -354,7 +356,14 @@ namespace PlugHub.ShenzhenParameters
                 }
                 _parameters.Inspect(item);
             }
-            _parameters.AlignTargets(_inScope);
+            foreach (var sibling in _inScope.Where(item => !refreshed.Contains(item) &&
+                item.Attributes.Any(state => (state.NeedsParameter || state.NeedsCopy) &&
+                    fields.Contains((item.CategoryId, state.Rule.Name)))))
+            {
+                _parameters.Inspect(sibling);
+                if (_leaves.ContainsKey(sibling))
+                    refreshed.Add(sibling);
+            }
             foreach (var request in committed.Where(request => request.Rule != null))
             {
                 var state = request.Item.Attributes.FirstOrDefault(field => field.Rule.Name == request.Name);
@@ -364,7 +373,7 @@ namespace PlugHub.ShenzhenParameters
                 else if (manual)
                     _drafts.Set(Major, state.Item.Key, state.Rule.Name, state.InputUnit, null);
             }
-            RefreshWrittenItems(items);
+            RefreshWrittenItems(refreshed);
             RefreshPreview();
             return written;
         }
@@ -394,7 +403,8 @@ namespace PlugHub.ShenzhenParameters
                 MessageBox.Show(this,
                     $"合计 {items.Count} 个构件\n待选标识 {unmatched} 个\n" +
                     $"待处理标识 {missingIdentifiers} 项，待检查系统归属 {missingSystems} 个\n本批处理成功 {written} 项（含创建字段）\n" +
-                    $"待创建属性参数 {missingParameters} 项，待补属性 {missing} 项\n请在属性预览中查看未完成项。",
+                    (missingParameters > 0 ? $"待创建属性参数 {missingParameters} 项，" : "") +
+                    $"待补属性 {missing} 项\n请在属性预览中查看未完成项。",
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex) { ShowError(ex); }
@@ -423,7 +433,7 @@ namespace PlugHub.ShenzhenParameters
                             StatusText.Text = $"构件 {item.Key} · {state.Rule.Name} · {error}";
                             return;
                         }
-                        requests.Add(new ParameterWrite(state, draft));
+                        requests.Add(new ParameterWrite(state, draft, overwrite: true));
                     }
                 }
                 int blocked = items.Count(item => item.ManualMatch != null && item.IdentifierStatus.Write == null);
@@ -642,8 +652,10 @@ namespace PlugHub.ShenzhenParameters
             int totalMissingParameters = matched.Sum(item => item.Attributes.Count(state => state.NeedsParameter));
             int missing = matched.Sum(item => item.Attributes.Count(state => state.Issue != null));
             int pending = matched.Sum(item => item.Attributes.Count(state => state.NeedsCopy));
-            if (totalMissingParameters + missing + pending > 0)
-                Summary.Text += $" · 待创建参数 {totalMissingParameters} 项 · 缺项或不合规 {missing} 项 · 可回填 {pending} 项";
+            if (totalMissingParameters > 0)
+                Summary.Text += $" · 待创建参数 {totalMissingParameters} 项";
+            if (missing + pending > 0)
+                Summary.Text += $" · 缺项或不合规 {missing} 项 · 可回填 {pending} 项";
 
             int missingSystems = matched.Count(item => item.MissingSystem);
             if (missingSystems > 0)
@@ -656,8 +668,8 @@ namespace PlugHub.ShenzhenParameters
                         state.Rule.IsNumeric ? "值域" : "格式")).OrderBy(group => group.Key.Name))
             {
                 var values = group.Select(state => state.Value).Distinct().ToArray();
-                var sources = group.Select(state => state.Source == state.Target || state.Value == null
-                    ? state.Target : $"{state.Source} → {state.Target}").Distinct().ToArray();
+                var sources = group.Select(state => state.Source == state.Rule.Name || state.Value == null
+                    ? state.Rule.Name : $"{state.Source} → {state.Rule.Name}").Distinct().ToArray();
                 var issues = group.Where(state => state.Issue != null).ToArray();
                 int pendingCopies = group.Count(state => state.NeedsCopy);
                 int missingParameters = group.Count(state => state.NeedsParameter);

@@ -41,6 +41,21 @@ internal static class Program
         Check(matcher.Match("其他族", "镀锌钢板风管", "深圳系统标识").Length == 0, "标识类别隔离");
         Check(Node("给排水", "板式换热器").Attrs.Length == 0, "专业间同名规则不串用");
         var plumbingMatcher = new StandardMatcher(standard.Nodes.Where(node => node.Major == "给排水"));
+        foreach (string family in new[] { "下垂喷头", "水泵", "阀门", "补压装置", "橡胶接头", "ZSTX-15" })
+        {
+            var candidate = plumbingMatcher.MatchRules(family, "DN50", element, "构件").Single();
+            Check(candidate.IdentifierRequired && !candidate.IsIfcLabel, family + " 保留标识入口并等待选取具体标签");
+        }
+        Check(plumbingMatcher.MatchRules("法兰蝶阀", "DN50", element, "构件").Single().Name == "蝶阀",
+            "带规格的短阀名可匹配给排水属性");
+        Check(plumbingMatcher.MatchRules("增压设备", "生活给水泵-1", element, "构件").Single().Attrs.Length == 11,
+            "给水泵仍优先加载具体规则");
+        Check(plumbingMatcher.MatchRules("喷淋", "闭式下垂型喷头", element, "构件").Single().IsIfcLabel,
+            "识别喷头细分类型");
+        Check(plumbingMatcher.MatchIfcLabel("气压罐定压装置", element, "构件")?.Attrs.Length == 10 &&
+            plumbingMatcher.MatchIfcLabel("管道补偿器", element, "构件") != null &&
+            plumbingMatcher.MatchIfcLabel("橡胶接头", element, "构件") == null,
+            "通用族可选给排水细分标签，仅允许标准包中的标识");
         var exchanger = plumbingMatcher.MatchRules("其他族", "板式换热器", element).Single();
         Check(exchanger.IdentifierRequired && exchanger.Attrs.Length == 0, "给排水板式换热器需要标识字段");
         Check(plumbingMatcher.MatchRules("管件", "三通", element, "管件").Single().Name == "三通", "在给排水管件分支内匹配");
@@ -166,36 +181,21 @@ internal static class Program
               ShenzhenStandard.IfcPropertyType(new[] { Rule(hvac, duct.Name, "材质") }, "Text") == "Text",
             "IFC 映射保留物理长度、实数和文字");
         using var mapping = new StringWriter();
-        var definitions = new (string Name, string Type, Guid? Guid, bool Instance)[]
+        foreach (var name in new[] { "额定电压", "额定功率", "风量", "质量", "主体材质", "材质", "长度" })
         {
-            ("额定电压", "ElectricalPotential", Guid.NewGuid(), false),
-            ("额定功率", "ElectricalPower", Guid.NewGuid(), true),
-            ("风量", "Number", Guid.NewGuid(), false),
-            ("质量", "Number", Guid.NewGuid(), true),
-            ("其他材质", "Text", ParameterTargets.StableGuid("主体材质"), false),
-            ("材质", "Material", Guid.NewGuid(), false),
-            ("材质", "Text", Guid.NewGuid(), true),
-            ("长度", "Length", Guid.NewGuid(), true),
-            ("长度", "Length", Guid.NewGuid(), true),
-            ("SJG76_长度", "Length", Guid.NewGuid(), true)
-        };
-        var targets = new ParameterTargets(definitions);
-        foreach (var name in new[] { "额定电压", "额定功率", "风量", "主体材质", "材质", "长度" })
-        {
-            string type = name.EndsWith("材质", StringComparison.Ordinal) ? "Text" : name == "长度" ? "Length" : "Number";
-            string target = targets.Resolve(name, type);
-            Check(target.StartsWith("SJG76_", StringComparison.Ordinal) && !definitions.Any(row => row.Name == target),
-                name + " 避开类型、同名和 GUID 冲突");
-            var reopened = new ParameterTargets(definitions.Append((target, type, ParameterTargets.StableGuid(target), true)));
-            Check(reopened.Resolve(name, type) == target, name + " 重新打开后仍读取原导出参数");
+            var guid = ParameterTargets.StableGuid(name);
+            Check(ParameterTargets.AvailableGuid(name, _ => false) == guid &&
+                ParameterTargets.AvailableGuid(name, id => id == guid) != guid, name + " 仅在 GUID 已占用时更换 GUID");
+            foreach (var alias in new[] { "SJG76_" + name, "SJG76_" + name + "_2", "SJG76_" + name + "_12" })
+                Check(ParameterTargets.LegacyName(alias, ParameterTargets.StableGuid(alias)) == name &&
+                    ParameterTargets.LegacyName(alias, Guid.NewGuid()) == null, "仅迁移插件创建的旧字段 " + alias);
+            Check(ParameterTargets.LegacyName(name, guid) == null, "正式参数不能被当成迁移源 " + name);
         }
-        Check(targets.Resolve("质量", "Number") == "质量" && targets.Resolve("质量", "Number", true) != "质量",
-            "复用唯一兼容实例参数，回避只读实例");
-        ShenzhenStandard.WriteIfcPropertySet(mapping, new[] { ("材质", "Text", targets.Resolve("材质", "Text")),
-            ("长度", "Length", targets.Resolve("长度", "Length")), ("矩形风管宽度", "Length", "矩形风管宽度") });
+        ShenzhenStandard.WriteIfcPropertySet(mapping, new[] { ("材质", "Text"),
+            ("长度", "Length"), ("矩形风管宽度", "Length") });
         Check(mapping.ToString().StartsWith("PropertySet:\tPset_SJG76\tI\tIfcElement", StringComparison.Ordinal) &&
-              mapping.ToString().Contains("\t材质\tText\tSJG76_材质") && mapping.ToString().Contains("\t长度\tLength\tSJG76_长度_2") &&
-              mapping.ToString().Contains("\t矩形风管宽度\tLength\t矩形风管宽度"), "IFC 保留检测属性名且显式映射到写入字段");
+              mapping.ToString().Contains("\t材质\tText\t材质") && mapping.ToString().Contains("\t长度\tLength\t长度") &&
+              mapping.ToString().Contains("\t矩形风管宽度\tLength\t矩形风管宽度"), "IFC 映射使用规则原名");
 
         var drafts = new PropertyDrafts();
         drafts.Set(hvac, 11, "矩形风管宽度", "mm", "500");

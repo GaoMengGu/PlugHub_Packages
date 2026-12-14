@@ -92,14 +92,14 @@ namespace PlugHub.ShenzhenParameters
             throw new InvalidOperationException($"「{field.Name}」的项目参数类型或单位与 IFC 映射不兼容。");
         }
 
-        internal static void WriteIfcPropertySet(TextWriter writer, (string Name, string Type, string Parameter)[] properties)
+        internal static void WriteIfcPropertySet(TextWriter writer, (string Name, string Type)[] properties)
         {
             var separators = new[] { '\t', '\r', '\n' };
-            if (properties.Any(row => row.Name.IndexOfAny(separators) >= 0 || row.Parameter.IndexOfAny(separators) >= 0))
+            if (properties.Any(row => row.Name.IndexOfAny(separators) >= 0))
                 throw new InvalidOperationException("IFC 属性名称包含制表符或换行。");
             writer.WriteLine("PropertySet:\tPset_SJG76\tI\tIfcElement,IfcSpace,IfcBuildingStorey,IfcSystem,IfcBuilding");
             foreach (var property in properties)
-                writer.WriteLine($"\t{property.Name}\t{property.Type}\t{property.Parameter}");
+                writer.WriteLine($"\t{property.Name}\t{property.Type}\t{property.Name}");
         }
 
         internal static ShenzhenStandard Read(Stream stream)
@@ -360,7 +360,9 @@ namespace PlugHub.ShenzhenParameters
                 .Where(alias => !string.IsNullOrWhiteSpace(alias))
                 .Select(alias => (Alias: Normalize(alias), Node: node))).ToLookup(pair => pair.Alias, pair => pair.Node);
             _keywords = all.Where(node => !string.IsNullOrEmpty(node.Parent))
-                .Select(node => (Token: Normalize(node.Name), Node: node)).Where(pair => pair.Token.Length >= 3)
+                .Select(node => (Token: Normalize(node.Name), Node: node))
+                .Where(pair => pair.Token.Length >= 3 || (pair.Node.Major == "给排水" && pair.Node.IsIfcLabel &&
+                    pair.Token.Length == 2 && pair.Token.EndsWith("阀", StringComparison.Ordinal)))
                 .OrderByDescending(pair => pair.Token.Length).ToArray();
         }
 
