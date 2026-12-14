@@ -63,6 +63,8 @@
                     <Button Content="全选" ToolTip="勾选当前显示的对象" Click="SelectAll" Margin="0,0,5,4"/>
                     <Button Content="全不选" ToolTip="取消勾选当前显示的对象" Click="SelectNone" Margin="0,0,5,4"/>
                     <CheckBox x:Name="HideAssigned" Content="隐藏已赋值" VerticalAlignment="Center" Margin="3,0,0,4"
+                              Foreground="{DynamicResource TextBrush}"
+                              ToolTip="隐藏标识和适用属性均已读到有效值的构件，包括待同步 IFC 的构件。隐藏的构件暂不参与写回。"
                               Checked="AssignedFilterChanged" Unchecked="AssignedFilterChanged"/>
                 </WrapPanel>
                 <TreeView x:Name="ModelTree" SelectedItemChanged="ModelSelectionChanged" PreviewKeyDown="ModelTreeKeyDown"
@@ -109,6 +111,10 @@
                              TextChanged="PropertyFilterChanged" AutomationProperties.Name="筛选属性"
                              ToolTip="输入属性名或 Revit 参数名"/>
                     <Label Content="筛选属性" DockPanel.Dock="Right" Target="{Binding ElementName=PropertyFilter}"/>
+                    <CheckBox x:Name="HidePopulated" Content="隐藏已有值" DockPanel.Dock="Right" Margin="6,0,10,0"
+                              VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"
+                              ToolTip="仅隐藏所选构件均已读到有效值的参数。待填写的草稿仍会显示。"
+                              Checked="PropertyFilterChanged" Unchecked="PropertyFilterChanged"/>
                     <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center"/>
                 </DockPanel>
                 <DataGrid x:Name="PreviewGrid" AutoGenerateColumns="False" IsReadOnly="True"

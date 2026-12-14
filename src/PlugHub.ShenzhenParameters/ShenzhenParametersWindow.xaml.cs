@@ -83,19 +83,19 @@ namespace PlugHub.ShenzhenParameters
                 var nodes = NodesForMajor();
                 string major = Major;
                 var knownNodes = new HashSet<string>(nodes.Select(node => node.Name));
-                var names = _model.Select(item => (item.Family, Type: item.ClassificationType, item.Identifier,
+                var names = _model.Select(item => (item.CategoryId, item.Family, Type: item.ClassificationType, item.Identifier,
                     Ancestor: item.RuleAncestor(major), item.MatchContext)).ToArray();
 
                 var matcher = new StandardMatcher(nodes);
                 _matcher = matcher;
                 var matches = await Task.Run(() =>
                 {
-                    var byType = new Dictionary<(string, string, string, string?), StandardNode[]>();
+                    var byType = new Dictionary<(Autodesk.Revit.DB.BuiltInCategory, string, string, string, string?), StandardNode[]>();
                     var results = new StandardNode[names.Length][];
                     for (int index = 0; index < names.Length; index++)
                     {
                         var row = names[index];
-                        var key = (row.Family, row.Type, row.Identifier, row.Ancestor);
+                        var key = (row.CategoryId, row.Family, row.Type, row.Identifier, row.Ancestor);
                         if (!byType.TryGetValue(key, out var candidates))
                         {
                             candidates = matcher.MatchRules(row.Family, row.Type, row.Identifier, row.Ancestor,
@@ -193,7 +193,7 @@ namespace PlugHub.ShenzhenParameters
         }
 
         private bool IsVisibleItem(ModelItem item, string query) =>
-            (HideAssigned.IsChecked != true || !IsAssigned(item)) && (query.Length == 0 || item.MatchesSearch(query));
+            (HideAssigned.IsChecked != true || !item.IsAssigned(GetDraft)) && (query.Length == 0 || item.MatchesSearch(query));
 
         private void RefreshWrittenItems(IEnumerable<ModelItem> items)
         {
@@ -304,10 +304,6 @@ namespace PlugHub.ShenzhenParameters
             foreach (var parent in parents.OrderByDescending(node => node.Depth))
                 parent.IsChecked = parent.Children.All(child => child.IsChecked);
         }
-
-        private bool IsAssigned(ModelItem item) => item.Match != null && item.ManualMatch == null &&
-            item.IdentifierStatus.Issue == null && item.IdentifierStatus.Write == null && !item.MissingSystem &&
-            !item.Attributes.Any(state => state.Issue != null || state.NeedsCopy || state.NeedsParameter || GetDraft(state) != null);
 
         private bool StageIdentifier(ModelItem[] targets, StandardNode? label)
         {
@@ -484,7 +480,7 @@ namespace PlugHub.ShenzhenParameters
             StatusText.Text = _leaves.Count > 0
                 ? $"规则范围 {_inScope.Count} 个 · 当前显示 {_leaves.Count} 个 · 已勾选 {CheckedItems().Count} 个"
                 : _inScope.Count == 0 ? "当前专业在所选范围内没有命中检测规则的构件。"
-                : TreeFilter.Text.Trim().Length > 0 ? "没有符合筛选条件的构件。" : "当前规则范围的构件均已赋值。";
+                : TreeFilter.Text.Trim().Length > 0 ? "没有符合筛选条件的构件。" : $"已隐藏 {_inScope.Count} 个已赋值构件。";
         }
 
         private static (int Total, int Labels, int Attributes, int Systems) UpdateTree(ModelNode node)
@@ -495,7 +491,7 @@ namespace PlugHub.ShenzhenParameters
             {
                 counts.Total = 1;
                 counts.Labels = item.IdentifierStatus.Issue == null ? 0 : 1;
-                counts.Attributes = item.Attributes.Count(state => state.Issue != null || state.NeedsCopy || state.NeedsParameter);
+                counts.Attributes = item.Attributes.Count(state => !state.HasModelValue && !state.OtherDuctShape);
                 counts.Systems = item.MissingSystem ? 1 : 0;
                 if (item.IdentifierStatus.Value != null)
                     label += " · " + item.IdentifierStatus.Value;
@@ -603,7 +599,10 @@ namespace PlugHub.ShenzhenParameters
                 string source = string.Join(" / ", targets.Select(item => item.IdentifierReading.Field).Distinct());
                 var row = new PreviewRow($"{group.Key.Identifier}（{qualifier}）", "文字 STRING", "", source,
                     values.Length > 1 ? $"不同值 × {values.Length}" : values[0] ?? "",
-                    "IFC 类型标签", "", status, string.Join("；", issues.Distinct()), issues.Length > 0, issues.Length == 0);
+                    "IFC 类型标签", "", status, string.Join("；", issues.Distinct()), issues.Length > 0, issues.Length == 0)
+                {
+                    HasModelValues = () => targets.All(item => item.HasIdentifierValue)
+                };
                 var options = _matcher!.IfcLabels(group.Key.Identifier, group.Key.Ancestor)
                     .OrderBy(node => node.Name).Select(node => node.Name).ToArray();
                 if (options.Length > 0)
@@ -678,12 +677,15 @@ namespace PlugHub.ShenzhenParameters
                 if (missingParameters > 0)
                     status = $"待建 {missingParameters} · " + status;
                 var unit = group.Key.InputUnit.Length > 0 ? group.Key.InputUnit : group.First().Rule.IsNumeric ? "未指定" : "—";
+                var states = group.ToArray();
                 var row = new PreviewRow(group.Key.Name, group.Key.TypeLabel, unit, string.Join(" / ", sources),
                     values.Length > 1 ? $"不同值 × {values.Length}" : values.FirstOrDefault() ?? "", group.Key.RuleLabel, group.Key.RuleKind,
                     status,
                     string.Join("；", issues.Select(state => state.Issue).Distinct()),
-                    issues.Length > 0, issues.Length == 0 && pendingCopies == 0);
-                var states = group.ToArray();
+                    issues.Length > 0, issues.Length == 0 && pendingCopies == 0)
+                {
+                    HasModelValues = () => states.All(state => state.HasModelValue && GetDraft(state) == null)
+                };
                 var drafts = states.Select(GetDraft).Distinct().ToArray();
                 string major = Major;
                 row.Edit(drafts.Length == 1 ? drafts[0] ?? "" : "", value => StageDraft(major, states, value), states[0].Rule.Enum);
@@ -691,14 +693,16 @@ namespace PlugHub.ShenzhenParameters
             }
         }
 
-        private void PropertyFilterChanged(object sender, TextChangedEventArgs e) => FilterProperties();
+        private void PropertyFilterChanged(object sender, RoutedEventArgs e) => FilterProperties();
 
         private void FilterProperties()
         {
             if (PreviewGrid?.ItemsSource == null)
                 return;
             string query = PropertyFilter.Text.Trim();
+            bool hideValues = HidePopulated.IsChecked == true;
             PreviewGrid.Items.Filter = entry => entry is PreviewRow row &&
+                (!hideValues || row.HasModelValues?.Invoke() != true) &&
                 (row.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
                  row.Mapping.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
         }
@@ -736,6 +740,7 @@ namespace PlugHub.ShenzhenParameters
             TreeTools.IsEnabled = !busy;
             TreeFilter.IsEnabled = !busy;
             PropertyFilter.IsEnabled = !busy;
+            HidePopulated.IsEnabled = !busy;
             PreviewGrid.IsEnabled = !busy;
             MajorPicker.IsEnabled = !busy;
             UpdateButtons();
@@ -875,6 +880,7 @@ namespace PlugHub.ShenzhenParameters
             public string Details { get; }
             public bool HasIssue { get; }
             public bool IsComplete { get; }
+            internal Func<bool>? HasModelValues { get; set; }
             public ListCollectionView? Choices { get; private set; }
             public bool CanEditText => _stage != null && Choices == null;
             public bool CanChoose => Choices != null;

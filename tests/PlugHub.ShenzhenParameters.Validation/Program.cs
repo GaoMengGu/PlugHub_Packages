@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using Autodesk.Revit.DB;
 using PlugHub.ShenzhenParameters;
 
 internal static class Program
@@ -32,6 +33,7 @@ internal static class Program
         Check(matcher.Match("离心式风机", "镀锌钢板风管", element).Single() == duct, "类型精确优先");
         Check(matcher.Match("风管弯头", "三通", element, "通风管道附件").Single().Name == "风管三通", "类型同义词先于族名");
         Check(matcher.Match("轴流式风机", "T35-11", element).Single().Name == "轴流式风机", "族名精确");
+        ValidateHvacTree(matcher);
         Check(matcher.Match("其他族", "矩形风管三通_法兰", element).Single().Name == "风管三通", "包含标准关键词");
         Check(matcher.Match("风管附件", "分流三通", element, "通风管道附件", "风管三通").Single().Name == "风管三通", "风管接头关键词");
         Check(matcher.Match("矩形风管", "镀锌钢板 0.6", element, "通风管道", duct.Name).Single() == duct, "风管材质关键词");
@@ -239,6 +241,95 @@ internal static class Program
         for (int i = 0; i < 3000; i++)
             Check(matcher.Match("风管", "镀锌钢板风管-" + i, element).Single() == duct, "3000 个名称匹配");
         Console.WriteLine($"标准包、分类匹配和值域校验通过。纯规则匹配 3000 个名称用时 {watch.ElapsedMilliseconds} ms。");
+    }
+
+    private static void ValidateHvacTree(StandardMatcher matcher)
+    {
+        const string element = "深圳构件标识";
+        const string hvac = "通风空调·燃气";
+        ModelItem Read(Element instance, BuiltInCategory category, string family, string type, string? namedLabel = null)
+        {
+            instance.Category.Id.IntegerValue = (int)category;
+            instance.Document.Type = new ElementType { FamilyName = family, Name = type };
+            var item = new ModelItem(instance);
+            var ancestor = item.RuleAncestor(hvac);
+            item.Candidates = matcher.MatchRules(item.Family, item.ClassificationType, item.Identifier, ancestor, item.MatchContext);
+            var reading = matcher.ReadIdentifier(item.Identifier, ancestor,
+                name => (name == item.Identifier ? namedLabel : null, null));
+            item.IdentifierReading = reading;
+            var plan = reading.Plan(item.Match, false, item.Match != null && item.ConfirmsIfcLabel(item.Match));
+            item.IdentifierStatus = (reading.Value, plan.Issue, plan.WriteValue == null ? null :
+                new ParameterWrite(item, reading.Target, ParameterType.Text, plan.WriteValue));
+            return item;
+        }
+
+        foreach (var (family, expected, count) in new[]
+        {
+            ("排风-轴流风机", "轴流式风机", 13),
+            ("消防轴流风机", "消防轴流式风机", 13),
+            ("风机盘管", "风机盘管机组", 20),
+            ("卧式-风机盘管", "卧式风机盘管机组", 20),
+            ("多联机-室内机", "多联机室内机", 10),
+            ("多联机_室外机", "多联机室外机", 12),
+            ("立式空气处理机组", "立式空调机组", 20),
+            ("空气处理机", "构件", 0),
+            ("AHU-01", "构件", 0)
+        })
+        {
+            var equipment = Read(new FamilyInstance(), BuiltInCategory.OST_MechanicalEquipment, family, "设备-01");
+            var rule = equipment.Candidates.Single();
+            Check(rule.Name == expected && rule.Attrs.Length == count, family + " 在暖通树中保留并匹配适用属性");
+            Check(equipment.IdentifierStatus.Write == null && !equipment.IsAssigned(_ => null),
+                family + " 的近似匹配须人工确认标识");
+        }
+        Check(Read(new FamilyInstance(), BuiltInCategory.OST_GenericModel, "多联机", "室外机-01").Match?.Name == "多联机室外机",
+            "跨族名和类型名匹配多联机");
+        Check(Read(new DirectShape(), BuiltInCategory.OST_GenericModel, "自定义", "AHU").Match?.Name == "构件",
+            "无名称匹配的直接形状仍可选择标识");
+        foreach (var category in new[] { BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_FlexPipeCurves })
+        {
+            var water = Read(new MEPCurve(), category, "空调水管", "DN100");
+            Check(water.Match?.Name == "水管道" && water.Match.Attrs.Any(rule => rule.Name == "材质"),
+                category + " 空调水管保留水管道属性");
+            Check(Read(new MEPCurve(), category, "管道", "燃气无缝钢管").Match?.Name == "燃气无缝钢管",
+                "已匹配燃气管道时优先用具体规则");
+        }
+        Check(matcher.MatchIfcLabel("卧式空调机组", element, "构件")?.Attrs.Length == 20 &&
+            matcher.MatchIfcLabel("空气处理机", element, "构件") == null,
+            "空气处理机可选适用的机组标签，保留检测规则的中文标识约束");
+
+        var valve = Read(new FamilyInstance(), BuiltInCategory.OST_DuctAccessory, "自定义", "F1", "防火阀");
+        valve.MissingSystem = true;
+        Check(valve.IdentifierStatus.Write != null && valve.HasIdentifierValue && valve.IsAssigned(_ => null),
+            "已读取的中文标识可隐藏，待同步 IFC 和系统归属单独检查");
+        valve.ManualMatch = valve.IdentifierReading.Match;
+        Check(!valve.IsAssigned(_ => null), "保留待提交的标识草稿");
+
+        var pipe = Read(new MEPCurve(), BuiltInCategory.OST_PipeCurves, "管道", "DN80", "无缝钢管道");
+        foreach (var rule in pipe.Match!.Attrs)
+            pipe.Attributes.Add(new AttributeState(pipe, rule, "模型值", rule.SourceName, null, true) { NeedsParameter = true });
+        Check(pipe.Attributes.Count == 3 && pipe.IsAssigned(_ => null), "可回填的模型已有值可隐藏");
+        Check(!pipe.IsAssigned(state => state.Rule.Name == "材质" ? "钢材" : null), "保留已读值上的覆盖草稿");
+        var material = pipe.Attributes.Single(state => state.Rule.Name == "材质");
+        pipe.Attributes.Remove(material);
+        foreach (string? value in new[] { null, " ", "错误值" })
+        {
+            var missing = new AttributeState(pipe, material.Rule, value, "材质", value == "错误值" ? "类型错误" : null, false);
+            pipe.Attributes.Add(missing);
+            Check(!missing.HasModelValue && !pipe.IsAssigned(_ => null), "空值或无效值应继续显示");
+            pipe.Attributes.Remove(missing);
+        }
+
+        var duct = Read(new MEPCurve(), BuiltInCategory.OST_DuctCurves, "矩形风管", "送风", "镀锌钢板风管");
+        foreach (var rule in duct.Match!.Attrs)
+        {
+            bool otherShape = rule.Name == "圆形风管直径";
+            string? value = otherShape ? null : rule.IsNumeric ? "200" : "已填写";
+            duct.Attributes.Add(new AttributeState(duct, rule, value, rule.Name, rule.Validate(value), false)
+                { OtherDuctShape = otherShape });
+        }
+        Check(duct.IsAssigned(_ => null) && !duct.IsAssigned(state => state.OtherDuctShape ? "0" : null),
+            "矩形风管可在直径空缺时隐藏，手动填写的直径草稿仍需显示");
     }
 
     private static void Validate(StandardAttribute rule, string[] valid, string[] invalid)

@@ -350,17 +350,19 @@ namespace PlugHub.ShenzhenParameters
         private readonly ILookup<string, StandardNode> _aliases;
         private readonly (string Token, StandardNode Node)[] _keywords;
         private readonly Dictionary<string, StandardNode> _byName;
+        private readonly bool _isHvac;
 
         internal StandardMatcher(IEnumerable<StandardNode> nodes)
         {
             var all = nodes.ToArray();
+            _isHvac = all.FirstOrDefault()?.Major == "通风空调·燃气";
             _byName = all.ToDictionary(node => node.Name, StringComparer.Ordinal);
             _names = all.ToLookup(node => Normalize(node.Name));
             _aliases = all.SelectMany(node => (node.Aliases ?? Array.Empty<string>())
                 .Where(alias => !string.IsNullOrWhiteSpace(alias))
                 .Select(alias => (Alias: Normalize(alias), Node: node))).ToLookup(pair => pair.Alias, pair => pair.Node);
             _keywords = all.Where(node => !string.IsNullOrEmpty(node.Parent))
-                .Select(node => (Token: Normalize(node.Name), Node: node))
+                .Select(node => (Token: KeywordText(Normalize(node.Name), node.Identifier), Node: node))
                 .Where(pair => pair.Token.Length >= 3 || (pair.Node.Major == "给排水" && pair.Node.IsIfcLabel &&
                     pair.Token.Length == 2 && pair.Token.EndsWith("阀", StringComparison.Ordinal)))
                 .OrderByDescending(pair => pair.Token.Length).ToArray();
@@ -377,6 +379,14 @@ namespace PlugHub.ShenzhenParameters
                 if (applicable.Length > 0)
                     return applicable;
             }
+
+            // Only broaden keyword suggestions. A model name still has to match the original
+            // catalog entry exactly before it can supply an identifier automatically.
+            familyName = KeywordText(familyName, identifier);
+            typeName = KeywordText(typeName, identifier);
+            if (_isHvac && identifier == "深圳构件标识" && familyName.EndsWith("多联机", StringComparison.Ordinal) &&
+                (typeName.StartsWith("室内机", StringComparison.Ordinal) || typeName.StartsWith("室外机", StringComparison.Ordinal)))
+                typeName = "多联机" + typeName;
 
             int bestLength = 0;
             var best = new List<StandardNode>();
@@ -471,5 +481,15 @@ namespace PlugHub.ShenzhenParameters
         }
 
         private static string Normalize(string text) => text.Trim().Normalize(System.Text.NormalizationForm.FormKC).ToUpperInvariant();
+
+        private string KeywordText(string name, string identifier)
+        {
+            if (!_isHvac || identifier != "深圳构件标识")
+                return name;
+            string compact = Regex.Replace(name, @"[\s_·/()-]+", "");
+            compact = compact.Replace("轴流风机", "轴流式风机").Replace("多联机空调室", "多联机室");
+            compact = Regex.Replace(compact, "风机盘管(?!机组)", "风机盘管机组");
+            return Regex.Replace(compact, "空气处理机组?", "空调机组");
+        }
     }
 }
