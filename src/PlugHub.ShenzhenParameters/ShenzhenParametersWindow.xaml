@@ -70,12 +70,12 @@
                           AutomationProperties.HelpText="Shift 选择连续节点，Ctrl 增减节点，Ctrl 加空格切换当前节点"
                           Margin="6,0,0,6"
                           VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
-                    <TreeView.ItemContainerStyle>
+                    <TreeView.Resources>
                         <Style TargetType="TreeViewItem">
                             <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
                             <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
                         </Style>
-                    </TreeView.ItemContainerStyle>
+                    </TreeView.Resources>
                     <TreeView.ItemTemplate>
                         <HierarchicalDataTemplate ItemsSource="{Binding Children}">
                             <StackPanel Orientation="Horizontal">
@@ -159,7 +159,7 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn Header="单位" Binding="{Binding Unit}" Width="0.45*"/>
+                        <DataGridTextColumn Header="单位" Binding="{Binding Unit}" Width="SizeToCells" MinWidth="56"/>
                         <DataGridTextColumn Header="映射 Revit 参数" Binding="{Binding Mapping}" Width="1.2*"/>
                         <DataGridTextColumn Header="已有值" Binding="{Binding Value}" Width="1*"/>
                         <DataGridTemplateColumn Header="待填写" Width="1.5*" MinWidth="126">

@@ -130,6 +130,7 @@ namespace PlugHub.ShenzhenParameters
                 }
                 SetProgress(_model.Count, _model.Count);
                 _inScope = inScope;
+                _parameters.AlignTargets(_inScope);
                 BuildTree();
                 RefreshPreview();
             }
@@ -143,9 +144,8 @@ namespace PlugHub.ShenzhenParameters
             _selection.Clear();
             _leaves.Clear();
             string query = TreeFilter.Text.Trim();
-            var items = _inScope.Where(item => (HideAssigned.IsChecked != true || !IsAssigned(item)) &&
-                (query.Length == 0 || item.MatchesSearch(query)));
-            var roots = new List<ModelNode>();
+            var items = _inScope.Where(item => IsVisibleItem(item, query));
+            var roots = new ObservableCollection<ModelNode>();
             foreach (var category in items.GroupBy(item => item.Category).OrderBy(group => group.Key))
             {
                 var categoryNode = new ModelNode(category.Key);
@@ -191,6 +191,43 @@ namespace PlugHub.ShenzhenParameters
                 var leaf = new ModelNode(name, parent, item) { IsChecked = _checkedItems.Contains(item) };
                 _leaves.Add(item, leaf);
             }
+        }
+
+        private bool IsVisibleItem(ModelItem item, string query) =>
+            (HideAssigned.IsChecked != true || !IsAssigned(item)) && (query.Length == 0 || item.MatchesSearch(query));
+
+        private void RefreshWrittenItems(IEnumerable<ModelItem> items)
+        {
+            string query = TreeFilter.Text.Trim();
+            if (HideAssigned.IsChecked != true && query.Length == 0)
+                return;
+
+            // Prune filtered leaves in place to retain expanded containers and the Shift anchor.
+            var roots = (ObservableCollection<ModelNode>)ModelTree.ItemsSource;
+            _settingTreeSelection = true;
+            try
+            {
+                foreach (var item in items.Where(item => !IsVisibleItem(item, query)))
+                {
+                    var node = _leaves[item];
+                    _leaves.Remove(item);
+                    while (true)
+                    {
+                        _selection.Remove(node);
+                        var parent = node.Parent;
+                        if (parent == null)
+                        {
+                            roots.Remove(node);
+                            break;
+                        }
+                        parent.Children.Remove(node);
+                        if (parent.Children.Count > 0)
+                            break;
+                        node = parent;
+                    }
+                }
+            }
+            finally { _settingTreeSelection = false; }
         }
 
         private void TreeCheckClicked(object sender, RoutedEventArgs e)
@@ -288,6 +325,7 @@ namespace PlugHub.ShenzhenParameters
                 _parameters.Inspect(item);
                 changed = true;
             }
+            _parameters.AlignTargets(_inScope);
             if (label != null)
                 CheckTargets(targets);
             UpdateButtons();
@@ -298,22 +336,9 @@ namespace PlugHub.ShenzhenParameters
         {
             string batchName = manual ? "深圳智能赋参批量填写" : "深圳智能赋参";
             var committed = _parameters.Write(requests, batchName, SetProgress);
-            var writtenLabels = new Dictionary<ModelItem, string?>();
+            var writtenLabels = committed.Where(request => request.Rule == null)
+                .ToDictionary(request => request.Item, request => request.Value);
             int written = committed.Count;
-            foreach (var request in committed)
-            {
-                if (request.Rule == null)
-                {
-                    writtenLabels.Add(request.Item, request.Value);
-                    continue;
-                }
-                if (manual)
-                {
-                    var state = request.Item.Attributes.Single(field => field.Rule == request.Rule);
-                    _drafts.Set(Major, state.Item.Key, state.Rule.Name, state.InputUnit, null);
-                }
-            }
-
             foreach (var item in items)
             {
                 _parameters.ReadIdentifier(item, _matcher!, Major);
@@ -329,8 +354,17 @@ namespace PlugHub.ShenzhenParameters
                 }
                 _parameters.Inspect(item);
             }
-            if (HideAssigned.IsChecked == true || !string.IsNullOrWhiteSpace(TreeFilter.Text))
-                BuildTree();
+            _parameters.AlignTargets(_inScope);
+            foreach (var request in committed.Where(request => request.Rule != null))
+            {
+                var state = request.Item.Attributes.FirstOrDefault(field => field.Rule.Name == request.Name);
+                if (state == null || state.NeedsParameter || request.Value != null &&
+                    (state.NeedsCopy || state.Issue != null || !state.Rule.MatchesValue(request.Value, state.Value)))
+                    written--;
+                else if (manual)
+                    _drafts.Set(Major, state.Item.Key, state.Rule.Name, state.InputUnit, null);
+            }
+            RefreshWrittenItems(items);
             RefreshPreview();
             return written;
         }
@@ -402,14 +436,14 @@ namespace PlugHub.ShenzhenParameters
 
         private void SaveIfcPropertySet(object sender, RoutedEventArgs e)
         {
-            var rules = CheckedItems().SelectMany(item => item.Attributes).Select(state => state.Rule).ToArray();
-            if (rules.Length == 0)
+            var states = CheckedItems().SelectMany(item => item.Attributes).ToArray();
+            if (states.Length == 0)
                 return;
             try
             {
                 using var content = new StringWriter();
                 content.NewLine = "\r\n";
-                _parameters.WriteIfcPropertySet(content, rules);
+                _parameters.WriteIfcPropertySet(content, states);
                 var dialog = new Microsoft.Win32.SaveFileDialog
                 {
                     Title = "保存 Revit IFC 自定义属性集",
@@ -419,7 +453,9 @@ namespace PlugHub.ShenzhenParameters
                 if (dialog.ShowDialog(this) != true)
                     return;
                 File.WriteAllText(dialog.FileName, content.ToString(), new System.Text.UTF8Encoding(true));
-                StatusText.Text = "IFC 属性集已保存。导出 IFC4 时启用“导出用户定义属性集”并选择此文件。";
+                int pending = states.Count(state => state.NeedsCopy || state.NeedsParameter || GetDraft(state) != null);
+                StatusText.Text = (pending == 0 ? "" : $"还有 {pending} 项待写入，请先完成赋参。") +
+                    "IFC 属性集已保存。导出 IFC4 时启用“导出用户定义属性集”并选择此文件。";
             }
             catch (Exception ex) { ShowError(ex); }
         }
@@ -620,7 +656,8 @@ namespace PlugHub.ShenzhenParameters
                         state.Rule.IsNumeric ? "值域" : "格式")).OrderBy(group => group.Key.Name))
             {
                 var values = group.Select(state => state.Value).Distinct().ToArray();
-                var sources = group.Select(state => state.Source).Distinct().ToArray();
+                var sources = group.Select(state => state.Source == state.Target || state.Value == null
+                    ? state.Target : $"{state.Source} → {state.Target}").Distinct().ToArray();
                 var issues = group.Where(state => state.Issue != null).ToArray();
                 int pendingCopies = group.Count(state => state.NeedsCopy);
                 int missingParameters = group.Count(state => state.NeedsParameter);
@@ -628,7 +665,8 @@ namespace PlugHub.ShenzhenParameters
                     (pendingCopies > 0 ? $"可回填 {pendingCopies} 个" : "已回填");
                 if (missingParameters > 0)
                     status = $"待建 {missingParameters} · " + status;
-                var row = new PreviewRow(group.Key.Name, group.Key.TypeLabel, group.Key.InputUnit, string.Join(" / ", sources),
+                var unit = group.Key.InputUnit.Length > 0 ? group.Key.InputUnit : group.First().Rule.IsNumeric ? "未指定" : "—";
+                var row = new PreviewRow(group.Key.Name, group.Key.TypeLabel, unit, string.Join(" / ", sources),
                     values.Length > 1 ? $"不同值 × {values.Length}" : values.FirstOrDefault() ?? "", group.Key.RuleLabel, group.Key.RuleKind,
                     status,
                     string.Join("；", issues.Select(state => state.Issue).Distinct()),
@@ -728,7 +766,7 @@ namespace PlugHub.ShenzhenParameters
 
             public event PropertyChangedEventHandler? PropertyChanged;
             public string Name { get; }
-            public List<ModelNode> Children { get; } = new List<ModelNode>();
+            public ObservableCollection<ModelNode> Children { get; } = new ObservableCollection<ModelNode>();
             public bool IsExpanded { get; set; }
             public bool IsSelected { get; set; }
             public bool IsInSelection
@@ -799,7 +837,7 @@ namespace PlugHub.ShenzhenParameters
                 Rule = rule;
                 RuleKind = ruleKind;
                 _status = status;
-                Details = string.Join("\n", new[] { value, rule, details.Length > 0 ? details : status }
+                Details = string.Join("\n", new[] { mapping, value, rule, details.Length > 0 ? details : status }
                     .Where(text => text.Length > 0));
                 HasIssue = hasIssue;
                 IsComplete = isComplete;

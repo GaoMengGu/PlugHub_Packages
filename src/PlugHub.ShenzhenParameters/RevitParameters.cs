@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Electrical;
 using Autodesk.Revit.DB.Mechanical;
@@ -112,28 +110,27 @@ namespace PlugHub.ShenzhenParameters
 
     internal sealed class AttributeState
     {
-        internal AttributeState(ModelItem item, StandardAttribute rule, string? value, string source,
-            string? issue, bool needsCopy, string unit, string inputUnit)
+        internal AttributeState(ModelItem item, StandardAttribute rule, string target, string? value, string source,
+            string? issue, bool needsCopy)
         {
             Item = item;
             Rule = rule;
+            Target = target;
             Value = value;
             Source = source;
             Issue = issue;
             NeedsCopy = needsCopy;
-            Unit = unit;
-            InputUnit = inputUnit;
         }
 
         internal ModelItem Item { get; }
         internal StandardAttribute Rule { get; }
+        internal string Target { get; }
         internal string? Value { get; }
         internal string Source { get; }
         internal string? Issue { get; }
         internal bool NeedsCopy { get; }
         internal bool NeedsParameter { get; set; }
-        internal string Unit { get; }
-        internal string InputUnit { get; }
+        internal string InputUnit => Rule.DisplayUnit;
     }
 
     internal sealed class ParameterWrite
@@ -148,9 +145,10 @@ namespace PlugHub.ShenzhenParameters
         }
 
         internal ParameterWrite(AttributeState state, string? value)
-            : this(state.Item, state.Rule.Name, state.Rule.IsNumeric
-                ? state.Rule.DisplayUnit == "mm" ? ParameterType.Length : ParameterType.Number
-                : ParameterType.Text, value, state.Rule) { }
+            : this(state.Item, state.Rule.Name, StorageTypeFor(state.Rule), value, state.Rule) { }
+
+        internal static ParameterType StorageTypeFor(StandardAttribute rule) => !rule.IsNumeric
+            ? ParameterType.Text : rule.DisplayUnit == "mm" ? ParameterType.Length : ParameterType.Number;
 
         internal ModelItem Item { get; }
         internal string Name { get; }
@@ -175,6 +173,7 @@ namespace PlugHub.ShenzhenParameters
                 ["矩形风管宽度"] = BuiltInParameter.RBS_CURVE_WIDTH_PARAM,
                 ["矩形风管高度"] = BuiltInParameter.RBS_CURVE_HEIGHT_PARAM,
                 ["圆形风管直径"] = BuiltInParameter.RBS_CURVE_DIAMETER_PARAM,
+                ["长度"] = BuiltInParameter.CURVE_ELEM_LENGTH,
                 ["保温隔热层厚度"] = BuiltInParameter.RBS_INSULATION_THICKNESS,
                 ["型号规格"] = BuiltInParameter.ALL_MODEL_MODEL,
                 ["编号"] = BuiltInParameter.ALL_MODEL_MARK,
@@ -184,12 +183,15 @@ namespace PlugHub.ShenzhenParameters
 
         private readonly Document _document;
         private Dictionary<string, List<BindingInfo>> _bindings;
+        private ParameterTargets _targets;
+        private readonly HashSet<string> _instanceConflicts = new HashSet<string>(StringComparer.Ordinal);
+        private bool _targetsChanged;
         private readonly Dictionary<(int, string), string> _writeIssues = new Dictionary<(int, string), string>();
 
         internal RevitParameters(Document document)
         {
             _document = document;
-            _bindings = ReadBindings();
+            _bindings = ReadBindings(out _targets);
         }
 
         internal static List<ModelItem> GetModel(UIDocument uiDocument)
@@ -250,18 +252,22 @@ namespace PlugHub.ShenzhenParameters
             var typeParameters = type == null ? null : ParametersByName(type);
             foreach (var rule in node.Attrs)
             {
-                var target = GetTarget(item.Element, rule.Name);
-                var value = ReadValue(target, rule, false, out var unit, out var targetIssue);
+                var required = ParameterWrite.StorageTypeFor(rule);
+                if (instanceParameters.TryGetValue(rule.Name, out var named) &&
+                    (named.Length != 1 || named[0].Id.IntegerValue <= 0 || named[0].IsReadOnly ||
+                     named[0].Definition.ParameterType != required) && _instanceConflicts.Add(rule.Name))
+                    _targetsChanged = true;
+                var targetName = TargetName(rule);
+                var target = GetTarget(item.Element, targetName);
+                var value = ReadValue(target, rule, false, out var targetIssue);
                 string? issue = targetIssue ?? rule.Validate(value);
                 _writeIssues.TryGetValue((item.Key, rule.Name), out var writeIssue);
                 if (target?.HasValue == true && (issue == null || !string.IsNullOrWhiteSpace(value) || targetIssue != null))
                 {
-                    item.Attributes.Add(new AttributeState(item, rule, value, rule.Name, writeIssue ?? issue,
-                        false, unit, unit));
+                    item.Attributes.Add(new AttributeState(item, rule, targetName, value, targetName, writeIssue ?? issue, false));
                     continue;
                 }
 
-                string inputUnit = unit;
                 string sourceName = rule.SourceName;
                 if (item.Element is Duct duct && type is MEPCurveType ductType &&
                     rule.DisplayUnit == "mm" && IsDuctDimension(rule.Name))
@@ -274,11 +280,9 @@ namespace PlugHub.ShenzhenParameters
                 {
                     foreach (var source in FindSources(item.Element, type, instanceParameters, typeParameters, rule))
                     {
-                        value = ReadValue(source, rule, true, out unit, out var sourceIssue);
+                        value = ReadValue(source, rule, true, out var sourceIssue);
                         sourceName = source.Definition.Name;
                         issue = sourceIssue ?? rule.Validate(value);
-                        if (issue == null && rule.IsNumeric && inputUnit != unit)
-                            issue = "来源与目标单位不同，请按交付口径填写数值";
                         if (issue == null)
                             break;
                     }
@@ -296,11 +300,26 @@ namespace PlugHub.ShenzhenParameters
                 if (issue == null && target != null && target.IsReadOnly)
                     issue = "目标参数只读";
                 bool needsCopy = issue == null;
-                if (target == null && !needsCopy && writeIssue == null)
+                if (target == null && !needsCopy && writeIssue == null && string.IsNullOrWhiteSpace(value))
                     issue = "缺少参数及有效值";
-                item.Attributes.Add(new AttributeState(item, rule, value, sourceName, writeIssue ?? issue,
-                    needsCopy, unit, inputUnit) { NeedsParameter = target == null });
+                item.Attributes.Add(new AttributeState(item, rule, targetName, value, sourceName, writeIssue ?? issue,
+                    needsCopy) { NeedsParameter = target == null });
             }
+        }
+
+        private string TargetName(StandardAttribute rule) => _targets.Resolve(rule.Name,
+            ParameterWrite.StorageTypeFor(rule).ToString(), _instanceConflicts.Contains(rule.Name));
+
+        // A later family can expose a built-in, read-only or incompatible instance field.
+        // Earlier rows must use the same export field even when their own name was clear.
+        internal void AlignTargets(IEnumerable<ModelItem> items)
+        {
+            if (!_targetsChanged)
+                return;
+            foreach (var item in items)
+                if (item.Attributes.Any(field => field.Target != TargetName(field.Rule)))
+                    Inspect(item);
+            _targetsChanged = false;
         }
 
         private static bool IsDuctDimension(string name) =>
@@ -331,16 +350,17 @@ namespace PlugHub.ShenzhenParameters
                         connector.MEPSystem != null) == true;
         }
 
-        internal void WriteIfcPropertySet(TextWriter writer, IEnumerable<StandardAttribute> rules)
+        internal void WriteIfcPropertySet(TextWriter writer, IEnumerable<AttributeState> states)
         {
-            var properties = rules.GroupBy(rule => rule.Name, StringComparer.Ordinal)
+            var properties = states.GroupBy(state => state.Rule.Name, StringComparer.Ordinal)
                 .OrderBy(group => group.Key, StringComparer.Ordinal).Select(group =>
                 {
-                    if (_bindings.TryGetValue(group.Key, out var bindings) && bindings.Count != 1)
-                        throw new InvalidOperationException($"「{group.Key}」有多个项目参数定义，无法确定 IFC 来源。");
-                    var type = bindings?.Single().Definition.ParameterType;
-                    var ifcType = ShenzhenStandard.IfcPropertyType(group, type?.ToString());
-                    return (Name: group.Key, Type: ifcType);
+                    var sources = group.Select(state => state.Target).Distinct().ToArray();
+                    if (sources.Length > 1)
+                        throw new InvalidOperationException($"「{group.Key}」的导出来源不同，请先对勾选构件执行智能赋参。");
+                    var type = ParameterWrite.StorageTypeFor(group.First().Rule);
+                    var ifcType = ShenzhenStandard.IfcPropertyType(group.Select(state => state.Rule), type.ToString());
+                    return (Name: group.Key, Type: ifcType, Parameter: sources[0]);
                 }).ToArray();
             ShenzhenStandard.WriteIfcPropertySet(writer, properties);
         }
@@ -362,7 +382,7 @@ namespace PlugHub.ShenzhenParameters
         {
             if (requests.Count == 0)
                 return Array.Empty<ParameterWrite>();
-            _bindings = ReadBindings();
+            _bindings = ReadBindings(out _targets);
             var application = _document.Application;
             string originalPath = application.SharedParametersFilename;
             string temporaryPath = Path.GetTempFileName();
@@ -384,7 +404,8 @@ namespace PlugHub.ShenzhenParameters
                     options.SetForcedModalHandling(true);
                     options.SetClearAfterRollback(true);
                     transaction.SetFailureHandlingOptions(options);
-                    foreach (var group in requests.GroupBy(request => request.Name, StringComparer.Ordinal))
+                    foreach (var group in requests.GroupBy(request => request.Rule == null
+                        ? request.Name : TargetName(request.Rule), StringComparer.Ordinal))
                     {
                         written.AddRange(WriteGroup(group.Key, group.ToArray(), definitions));
                         processed += group.Count();
@@ -401,7 +422,7 @@ namespace PlugHub.ShenzhenParameters
             {
                 try { application.SharedParametersFilename = originalPath; }
                 finally { File.Delete(temporaryPath); }
-                _bindings = ReadBindings();
+                _bindings = ReadBindings(out _targets);
             }
             return written;
         }
@@ -555,11 +576,16 @@ namespace PlugHub.ShenzhenParameters
             var map = _document.ParameterBindings;
             if (binding == null)
             {
-                var sharedDefinitions = new FilteredElementCollector(_document).OfClass(typeof(SharedParameterElement))
-                    .Cast<SharedParameterElement>().Where(element => element.Name == name).ToArray();
-                if (sharedDefinitions.Length > 1)
-                    throw new InvalidOperationException("项目存在多个同名共享参数定义");
-                Guid guid = sharedDefinitions.FirstOrDefault()?.GuidValue ?? StableGuid(name);
+                Guid guid = ParameterTargets.StableGuid(name);
+                // ClassificationCode slots are fixed by the exporter and cannot use aliases.
+                if (requests.First().Rule == null)
+                {
+                    var slots = new FilteredElementCollector(_document).OfClass(typeof(SharedParameterElement))
+                        .Cast<SharedParameterElement>().Where(element => element.Name == name).ToArray();
+                    if (slots.Length > 1)
+                        throw new InvalidOperationException("IFC 标识字段存在重名共享参数");
+                    guid = slots.FirstOrDefault()?.GuidValue ?? guid;
+                }
                 var shared = SharedParameterElement.Lookup(_document, guid);
                 Definition definition;
                 if (shared != null)
@@ -581,6 +607,7 @@ namespace PlugHub.ShenzhenParameters
             }
 
             // ReInsert can reset existing instance values. Restore any affected values in the same subtransaction.
+            var definitionId = binding.Definition.Id;
             bool variedAcrossGroups = binding.Definition.VariesAcrossGroups;
             var original = new FilteredElementCollector(_document)
                 .WherePasses(new ElementMulticategoryFilter(binding.Categories.Select(category => category.Id).ToList()))
@@ -590,7 +617,7 @@ namespace PlugHub.ShenzhenParameters
             if (!map.ReInsert(binding.Definition, instanceBinding, binding.Definition.ParameterGroup))
                 throw new InvalidOperationException("无法扩展共享参数绑定");
             _document.Regenerate();
-            var newDefinition = (_document.GetElement(binding.Definition.Id) as ParameterElement)?.GetDefinition()
+            var newDefinition = (_document.GetElement(definitionId) as ParameterElement)?.GetDefinition()
                 ?? throw new InvalidOperationException("扩展绑定后的参数定义不存在");
             var updated = new BindingInfo(newDefinition, binding.Guid, true);
             if (newDefinition.VariesAcrossGroups != variedAcrossGroups)
@@ -604,21 +631,7 @@ namespace PlugHub.ShenzhenParameters
             return updated;
         }
 
-        private static Guid StableGuid(string name)
-        {
-            using var sha = SHA256.Create();
-            var hash = sha.ComputeHash(Encoding.UTF8.GetBytes("plughub.modules.shenzhen-parameters/" + name));
-            return new Guid(hash.Take(16).ToArray());
-        }
-
-        private static bool IsCompatible(ParameterWrite request, ParameterType type)
-        {
-            if (request.Type == ParameterType.Text)
-                return type == ParameterType.Text;
-            if (request.Type == ParameterType.Length)
-                return type == ParameterType.Length;
-            return type != ParameterType.YesNo && type != ParameterType.Text;
-        }
+        private static bool IsCompatible(ParameterWrite request, ParameterType type) => request.Type == type;
 
         private static object? ReadRaw(Parameter parameter)
         {
@@ -657,29 +670,19 @@ namespace PlugHub.ShenzhenParameters
                 return parameter.AsString() == request.Value || parameter.Set(request.Value!);
             if (!StandardAttribute.TryNumber(request.Value!, out double value))
                 return false;
-            if (request.Rule?.IsNumber == true && parameter.StorageType == StorageType.Integer &&
-                value >= int.MinValue && value <= int.MaxValue && Math.Truncate(value) == value)
-                return (parameter.HasValue && parameter.AsInteger() == (int)value) || parameter.Set((int)value);
             if (parameter.StorageType != StorageType.Double)
                 return false;
-            var unit = NumericUnit(parameter, request.Rule!);
-            if (unit != DisplayUnitType.DUT_UNDEFINED)
-                value = UnitUtils.ConvertToInternalUnits(value, unit);
+            if (request.Type == ParameterType.Length)
+                value = UnitUtils.ConvertToInternalUnits(value, DisplayUnitType.DUT_MILLIMETERS);
             return (parameter.HasValue && parameter.AsDouble() == value) || parameter.Set(value);
         }
 
-        private static string? ReadValue(Parameter? parameter, StandardAttribute rule, bool source, out string unit, out string? issue)
+        private static string? ReadValue(Parameter? parameter, StandardAttribute rule, bool source, out string? issue)
         {
-            unit = rule.DisplayUnit;
+            string unit = rule.DisplayUnit;
             issue = null;
             if (parameter == null)
                 return null;
-            if (rule.IsNumeric && unit.Length == 0 && parameter.StorageType == StorageType.Double)
-            {
-                var displayUnit = NumericUnit(parameter, rule);
-                if (displayUnit != DisplayUnitType.DUT_UNDEFINED)
-                    unit = LabelUtils.GetLabelFor(displayUnit);
-            }
             if (!parameter.HasValue)
                 return null;
             if (!rule.IsNumeric)
@@ -695,33 +698,51 @@ namespace PlugHub.ShenzhenParameters
             }
             if (rule.IsNumeric)
             {
-                if (parameter.StorageType == StorageType.Double &&
-                    (rule.DisplayUnit != "mm" || parameter.Definition.ParameterType == ParameterType.Length))
+                if (parameter.StorageType == StorageType.Double)
                 {
-                    var displayUnit = NumericUnit(parameter, rule);
                     double value = parameter.AsDouble();
-                    if (displayUnit != DisplayUnitType.DUT_UNDEFINED)
+                    if (parameter.Definition.ParameterType != ParameterType.Number)
                     {
-                        value = UnitUtils.ConvertFromInternalUnits(value, displayUnit);
+                        var display = InputDisplayUnit(unit);
+                        var spec = parameter.Definition.UnitType;
+                        if (display == DisplayUnitType.DUT_UNDEFINED || !UnitUtils.IsValidUnitType(spec) ||
+                            !UnitUtils.IsValidDisplayUnit(spec, display))
+                        {
+                            issue = "来源单位无法换算，请手动填写";
+                            return parameter.AsValueString();
+                        }
+                        value = UnitUtils.ConvertFromInternalUnits(value, display);
+                        if (unit == "r/min")
+                            value *= 60 / (2 * Math.PI);
+                    }
+                    else if (source && unit == "mm")
+                    {
+                        issue = "来源数值缺少长度单位，请按毫米填写";
+                        return parameter.AsValueString();
                     }
                     return value.ToString("G15", CultureInfo.InvariantCulture);
                 }
-                if ((source || rule.IsNumber) && rule.DisplayUnit.Length == 0 && parameter.StorageType == StorageType.Integer &&
-                    parameter.Definition.ParameterType != ParameterType.YesNo)
+                if (source && unit != "mm" && parameter.StorageType == StorageType.Integer &&
+                    parameter.Definition.ParameterType == ParameterType.Integer)
                     return parameter.AsInteger().ToString(CultureInfo.InvariantCulture);
             }
             issue = "Revit 参数类型或单位不匹配";
             return parameter.AsValueString();
         }
 
-        private static DisplayUnitType NumericUnit(Parameter parameter, StandardAttribute rule)
+        private static DisplayUnitType InputDisplayUnit(string unit) => unit switch
         {
-            if (rule.DisplayUnit == "mm")
-                return DisplayUnitType.DUT_MILLIMETERS;
-            return parameter.Definition.ParameterType == ParameterType.Number || parameter.DisplayUnitType == DisplayUnitType.DUT_GENERAL
-                ? DisplayUnitType.DUT_UNDEFINED
-                : parameter.DisplayUnitType;
-        }
+            "mm" => DisplayUnitType.DUT_MILLIMETERS,
+            "V" => DisplayUnitType.DUT_VOLTS,
+            "kW" => DisplayUnitType.DUT_KILOWATTS,
+            "A" => DisplayUnitType.DUT_AMPERES,
+            "m³/h" => DisplayUnitType.DUT_CUBIC_METERS_PER_HOUR,
+            "kg" => DisplayUnitType.DUT_KILOGRAMS_MASS,
+            "Pa" => DisplayUnitType.DUT_PASCALS,
+            "r/min" => DisplayUnitType.DUT_RADIANS_PER_SECOND,
+            "m/s" => DisplayUnitType.DUT_METERS_PER_SECOND,
+            _ => DisplayUnitType.DUT_UNDEFINED
+        };
 
         private static Dictionary<string, Parameter[]> ParametersByName(Element element) =>
             element.Parameters.Cast<Parameter>().GroupBy(parameter => parameter.Definition.Name, StringComparer.Ordinal)
@@ -733,11 +754,11 @@ namespace PlugHub.ShenzhenParameters
             var exact = new[] { rule.Name, rule.SourceName }.Distinct(StringComparer.Ordinal);
             foreach (string name in exact)
             {
-                if (instance.TryGetValue(name, out var parameters) && parameters.Length == 1 && parameters[0].HasValue)
-                    yield return parameters[0];
+                if (instance.TryGetValue(name, out var parameters) && Source(parameters) is Parameter value)
+                    yield return value;
                 if (typeParameters != null && typeParameters.TryGetValue(name, out parameters) &&
-                    parameters.Length == 1 && parameters[0].HasValue)
-                    yield return parameters[0];
+                    Source(parameters) is Parameter typeValue)
+                    yield return typeValue;
             }
 
             if (SourceBuiltIns.TryGetValue(rule.Name, out var builtIn))
@@ -748,6 +769,16 @@ namespace PlugHub.ShenzhenParameters
                 parameter = type?.get_Parameter(builtIn);
                 if (parameter?.HasValue == true)
                     yield return parameter;
+            }
+
+            Parameter? Source(Parameter[] parameters)
+            {
+                if (parameters.Length == 1)
+                    return parameters[0].HasValue ? parameters[0] : null;
+                // Prefer a single populated legacy project field over the material ID or calculated length.
+                var matches = parameters.Where(p => p.Id.IntegerValue > 0 && p.HasValue &&
+                    p.Definition.ParameterType == ParameterWrite.StorageTypeFor(rule)).ToArray();
+                return matches.Length == 1 ? matches[0] : null;
             }
         }
 
@@ -778,7 +809,7 @@ namespace PlugHub.ShenzhenParameters
         private void SetIssue(ParameterWrite request, string issue) =>
             _writeIssues[(request.Item.Key, request.Name)] = issue;
 
-        private Dictionary<string, List<BindingInfo>> ReadBindings()
+        private Dictionary<string, List<BindingInfo>> ReadBindings(out ParameterTargets targets)
         {
             var byName = new Dictionary<string, List<BindingInfo>>(StringComparer.Ordinal);
             var iterator = _document.ParameterBindings.ForwardIterator();
@@ -799,6 +830,16 @@ namespace PlugHub.ShenzhenParameters
                     if (!entry.Categories.Any(candidate => candidate.Id == category.Id))
                         entry.Categories.Add(category);
             }
+            var fields = byName.Values.SelectMany(entries => entries).Select(entry =>
+                (entry.Definition.Name, Type: entry.Definition.ParameterType.ToString(), entry.Guid, entry.IsInstance)).ToList();
+            var bound = new HashSet<Guid?>(fields.Select(field => field.Guid));
+            foreach (SharedParameterElement shared in new FilteredElementCollector(_document).OfClass(typeof(SharedParameterElement)))
+            {
+                // Loaded family definitions can be present without a project binding.
+                if (!bound.Contains(shared.GuidValue))
+                    fields.Add((shared.Name, shared.GetDefinition().ParameterType.ToString(), shared.GuidValue, false));
+            }
+            targets = new ParameterTargets(fields);
             return byName;
         }
 

@@ -21,6 +21,13 @@ namespace PlugHub.ShenzhenParameters
             _anchor = null;
         }
 
+        internal void Remove(T node)
+        {
+            _nodes.Remove(node);
+            if (_anchor == node)
+                _anchor = null;
+        }
+
         internal void Select(T target, bool extend, bool toggle, IEnumerable<T> visible)
         {
             if (extend)

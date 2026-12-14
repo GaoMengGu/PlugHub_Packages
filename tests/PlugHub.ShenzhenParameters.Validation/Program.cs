@@ -67,6 +67,16 @@ internal static class Program
         Validate(Rule(hvac, "镀锌钢板风管", "压力等级"), new[] { "中压", "企业自定义压力级" }, new[] { "" });
         Validate(Rule(hvac, duct.Name, "圆形风管直径"), new[] { "0", "200" }, new[] { "", "200mm" });
         Check(Rule(hvac, duct.Name, "材质").Source == "[Type]>='STRING'", "通风管道材质沿用父级文字规则");
+        Validate(Rule(hvac, duct.Name, "材质"), new[] { "镀锌钢板" }, new[] { "", " " });
+        foreach (var (name, unit) in new[] { ("额定电压", "V"), ("额定功率", "kW"), ("风量", "m³/h"),
+            ("质量", "kg"), ("机外余压", "Pa"), ("风机全压", "Pa"), ("转速", "r/min"), ("风机效率", "%"),
+            ("单位风量耗功率", "W/(m³/h)"), ("主体材质", "") })
+            Check(Rule(hvac, "一般通用通风机", name).DisplayUnit == unit, "风机输入单位 " + name);
+        Check(Rule("给排水", "水管道", "长度").DisplayUnit == "mm", "管长毫米");
+        var pipeLength = Rule("给排水", "水管道", "长度");
+        Check(pipeLength.MatchesValue("1200.00", "1200") && !pipeLength.MatchesValue("1200", "12"),
+            "写回后按数值核对长度");
+        Check(!Rule(hvac, duct.Name, "材质").MatchesValue("镀锌钢板", "钢板"), "写回后核对完整材质名称");
         foreach (string name in new[] { "编号", "型号规格", "主体材质" })
             Check(Rule(hvac, "一般通用通风机", name).Source == "[Type]>='STRING'", $"通用通风机 {name} 为文字");
         foreach (string name in new[] { "风量", "风机全压", "机外余压", "转速", "单位风量耗功率" })
@@ -156,10 +166,36 @@ internal static class Program
               ShenzhenStandard.IfcPropertyType(new[] { Rule(hvac, duct.Name, "材质") }, "Text") == "Text",
             "IFC 映射保留物理长度、实数和文字");
         using var mapping = new StringWriter();
-        ShenzhenStandard.WriteIfcPropertySet(mapping, new[] { ("材质", "Text"), ("矩形风管宽度", "Length") });
+        var definitions = new (string Name, string Type, Guid? Guid, bool Instance)[]
+        {
+            ("额定电压", "ElectricalPotential", Guid.NewGuid(), false),
+            ("额定功率", "ElectricalPower", Guid.NewGuid(), true),
+            ("风量", "Number", Guid.NewGuid(), false),
+            ("质量", "Number", Guid.NewGuid(), true),
+            ("其他材质", "Text", ParameterTargets.StableGuid("主体材质"), false),
+            ("材质", "Material", Guid.NewGuid(), false),
+            ("材质", "Text", Guid.NewGuid(), true),
+            ("长度", "Length", Guid.NewGuid(), true),
+            ("长度", "Length", Guid.NewGuid(), true),
+            ("SJG76_长度", "Length", Guid.NewGuid(), true)
+        };
+        var targets = new ParameterTargets(definitions);
+        foreach (var name in new[] { "额定电压", "额定功率", "风量", "主体材质", "材质", "长度" })
+        {
+            string type = name.EndsWith("材质", StringComparison.Ordinal) ? "Text" : name == "长度" ? "Length" : "Number";
+            string target = targets.Resolve(name, type);
+            Check(target.StartsWith("SJG76_", StringComparison.Ordinal) && !definitions.Any(row => row.Name == target),
+                name + " 避开类型、同名和 GUID 冲突");
+            var reopened = new ParameterTargets(definitions.Append((target, type, ParameterTargets.StableGuid(target), true)));
+            Check(reopened.Resolve(name, type) == target, name + " 重新打开后仍读取原导出参数");
+        }
+        Check(targets.Resolve("质量", "Number") == "质量" && targets.Resolve("质量", "Number", true) != "质量",
+            "复用唯一兼容实例参数，回避只读实例");
+        ShenzhenStandard.WriteIfcPropertySet(mapping, new[] { ("材质", "Text", targets.Resolve("材质", "Text")),
+            ("长度", "Length", targets.Resolve("长度", "Length")), ("矩形风管宽度", "Length", "矩形风管宽度") });
         Check(mapping.ToString().StartsWith("PropertySet:\tPset_SJG76\tI\tIfcElement", StringComparison.Ordinal) &&
-              mapping.ToString().Contains("\t材质\tText\t材质") && mapping.ToString().Contains("\t矩形风管宽度\tLength\t矩形风管宽度"),
-            "Revit 2020 属性集映射文件保留名称和制表符列");
+              mapping.ToString().Contains("\t材质\tText\tSJG76_材质") && mapping.ToString().Contains("\t长度\tLength\tSJG76_长度_2") &&
+              mapping.ToString().Contains("\t矩形风管宽度\tLength\t矩形风管宽度"), "IFC 保留检测属性名且显式映射到写入字段");
 
         var drafts = new PropertyDrafts();
         drafts.Set(hvac, 11, "矩形风管宽度", "mm", "500");
@@ -181,9 +217,13 @@ internal static class Program
         selection.Select("圆形风管", false, true, visible);
         selection.Select("风管", false, true, visible);
         Check(selection.Nodes.ToHashSet().SetEquals(new[] { "风管", "矩形风管", "标高" }), "Ctrl 增减非连续节点");
-        var targets = selection.Targets(node => node == "风管" ? new[] { 11, 12, 13 } :
+        var selectedItems = selection.Targets(node => node == "风管" ? new[] { 11, 12, 13 } :
             node == "矩形风管" ? new[] { 11, 12 } : new[] { 20 });
-        Check(targets.OrderBy(id => id).SequenceEqual(new[] { 11, 12, 13, 20 }), "父节点遍历所有后代，父子重叠时每个构件只填一次");
+        Check(selectedItems.OrderBy(id => id).SequenceEqual(new[] { 11, 12, 13, 20 }), "父节点遍历所有后代，父子重叠时每个构件只填一次");
+        selection.Remove("矩形风管");
+        Check(selection.Nodes.ToHashSet().SetEquals(new[] { "风管", "标高" }), "批填后仅移除被筛掉的节点");
+        selection.Select("圆形风管", true, false, new[] { "风管", "圆形风管", "标高" });
+        Check(selection.Nodes.ToHashSet().SetEquals(new[] { "风管", "圆形风管" }), "刷新保留 Shift 锚点");
         selection.Select("标高", true, false, new[] { "标高" });
         Check(selection.Nodes.SequenceEqual(new[] { "标高" }), "锚点隐藏时以当前节点开始新范围");
         selection.Clear();

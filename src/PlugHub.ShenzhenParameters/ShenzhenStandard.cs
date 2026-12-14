@@ -92,13 +92,14 @@ namespace PlugHub.ShenzhenParameters
             throw new InvalidOperationException($"「{field.Name}」的项目参数类型或单位与 IFC 映射不兼容。");
         }
 
-        internal static void WriteIfcPropertySet(TextWriter writer, (string Name, string Type)[] properties)
+        internal static void WriteIfcPropertySet(TextWriter writer, (string Name, string Type, string Parameter)[] properties)
         {
-            if (properties.Any(row => row.Name.IndexOfAny(new[] { '\t', '\r', '\n' }) >= 0))
+            var separators = new[] { '\t', '\r', '\n' };
+            if (properties.Any(row => row.Name.IndexOfAny(separators) >= 0 || row.Parameter.IndexOfAny(separators) >= 0))
                 throw new InvalidOperationException("IFC 属性名称包含制表符或换行。");
             writer.WriteLine("PropertySet:\tPset_SJG76\tI\tIfcElement,IfcSpace,IfcBuildingStorey,IfcSystem,IfcBuilding");
             foreach (var property in properties)
-                writer.WriteLine($"\t{property.Name}\t{property.Type}\t{property.Name}");
+                writer.WriteLine($"\t{property.Name}\t{property.Type}\t{property.Parameter}");
         }
 
         internal static ShenzhenStandard Read(Stream stream)
@@ -199,7 +200,31 @@ namespace PlugHub.ShenzhenParameters
         internal bool IsNumber => Source == "[Type]>='NUMBER'";
         internal string TypeLabel => IsNumeric ? (IsNumber ? "数值 NUMBER" : "数值 REAL") : "文字 STRING";
         internal string RuleLabel => Enum != null ? string.Join(" / ", Enum) : DisplayRange();
-        internal string DisplayUnit => Unit ?? "";
+        // The MVDLite checks specify value types and ranges. These are input conventions
+        // for numeric attributes that have no unit in the supplied mapping.
+        internal string DisplayUnit => !IsNumeric ? "" : !string.IsNullOrEmpty(Unit) ? Unit! : Name switch
+        {
+            "额定电压" => "V",
+            "额定功率" => "kW",
+            "额定电流" => "A",
+            "风量" => "m³/h",
+            "质量" => "kg",
+            "运行质量" => "kg",
+            "风机全压" => "Pa",
+            "机外余压" => "Pa",
+            "转速" => "r/min",
+            "风机效率" => "%",
+            "单位风量耗功率" => "W/(m³/h)",
+            "风速" => "m/s",
+            "长度" => "mm",
+            "宽度" => "mm",
+            "高度" => "mm",
+            "厚度" => "mm",
+            "外径" => "mm",
+            "公称直径" => "mm",
+            "壁厚" => "mm",
+            _ => ""
+        };
         internal string SourceName => string.IsNullOrWhiteSpace(RevitParam) ? Name : RevitParam!;
 
         internal bool IsSupported()
@@ -241,6 +266,14 @@ namespace PlugHub.ShenzhenParameters
                     return RuleLabel;
             }
             return null;
+        }
+
+        internal bool MatchesValue(string expected, string? actual)
+        {
+            if (!IsNumeric)
+                return expected == actual;
+            return actual != null && TryNumber(expected, out var input) && TryNumber(actual, out var stored) &&
+                Math.Abs(input - stored) <= Math.Max(1, Math.Abs(input)) * 1e-12;
         }
 
         internal static bool TryNumber(string value, out double number)
