@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Electrical;
+using Autodesk.Revit.DB.Mechanical;
 using Autodesk.Revit.UI;
 
 namespace PlugHub.ShenzhenParameters
@@ -26,7 +27,7 @@ namespace PlugHub.ShenzhenParameters
             if (element is SpatialElement)
                 ClassificationType = element.get_Parameter(BuiltInParameter.ROOM_NAME)?.AsString() ?? Type;
             else if (element is Level)
-                ClassificationType = element.Name;
+                ClassificationType = element.Name ?? Type;
             Identifier = element is SpatialElement || element is Level ? "深圳空间标识" :
                 element is MEPSystem || element is ElectricalSystem ? "深圳系统标识" :
                 element is ProjectInfo ? "深圳建筑标识" : "深圳构件标识";
@@ -149,6 +150,14 @@ namespace PlugHub.ShenzhenParameters
 
     internal sealed class RevitParameters
     {
+        private static readonly HashSet<BuiltInCategory> NonReportCategories = new HashSet<BuiltInCategory>
+        {
+            BuiltInCategory.OST_HVAC_Zones, BuiltInCategory.OST_LegendComponents, BuiltInCategory.OST_PreviewLegendComponents,
+            BuiltInCategory.OST_Sheets, BuiltInCategory.OST_Cameras, BuiltInCategory.OST_Camera_Lines,
+            BuiltInCategory.OST_TopographyContours, BuiltInCategory.OST_SecondaryTopographyContours,
+            BuiltInCategory.OST_SunPath1, BuiltInCategory.OST_SunPath2
+        };
+
         private static readonly Dictionary<string, BuiltInParameter> SourceBuiltIns =
             new Dictionary<string, BuiltInParameter>(StringComparer.Ordinal)
             {
@@ -181,6 +190,11 @@ namespace PlugHub.ShenzhenParameters
                 : new FilteredElementCollector(doc).WhereElementIsNotElementType();
             return candidates.Where(element => element?.Category != null && !(element is ElementType) &&
                     !element.ViewSpecific && !(element is RevitLinkInstance) && !(element is Opening) &&
+                    !(element is View) && !(element is Material) && !(element is AppearanceAssetElement) &&
+                    !(element is BasePoint) && !(element is InternalOrigin) && !(element is SunAndShadowSettings) &&
+                    !(element is Zone) && !(element is Autodesk.Revit.DB.Analysis.AnalysisDisplayStyle) &&
+                    !(element is Autodesk.Revit.DB.Plumbing.PipeSegment) &&
+                    !NonReportCategories.Contains((BuiltInCategory)element.Category.Id.IntegerValue) &&
                     (!(element is FamilyInstance instance) || instance.SuperComponent == null) &&
                     (element.Category.CategoryType == CategoryType.Model ||
                      element is ProjectInfo || element is Level || element is MEPSystem || element is ElectricalSystem))
@@ -209,22 +223,32 @@ namespace PlugHub.ShenzhenParameters
                 _writeIssues.TryGetValue((item.Key, rule.Name), out var writeIssue);
                 if (target?.HasValue == true && (issue == null || !string.IsNullOrWhiteSpace(value) || targetIssue != null))
                 {
-                    item.Attributes.Add(new AttributeState(item, rule, value, rule.Name, issue == null ? null : writeIssue ?? issue,
+                    item.Attributes.Add(new AttributeState(item, rule, value, rule.Name, writeIssue ?? issue,
                         false, unit, unit));
                     continue;
                 }
 
                 string inputUnit = unit;
                 string sourceName = rule.SourceName;
-                foreach (var source in FindSources(item.Element, type, instanceParameters, typeParameters, rule))
+                if (item.Element is Duct duct && type is MEPCurveType ductType &&
+                    rule.DisplayUnit == "mm" && IsDuctDimension(rule.Name))
                 {
-                    value = ReadValue(source, rule, true, out unit, out var sourceIssue);
-                    sourceName = source.Definition.Name;
-                    issue = sourceIssue ?? rule.Validate(value);
-                    if (issue == null && rule.IsNumeric && inputUnit != unit)
-                        issue = "来源与目标单位不同，请按交付口径填写数值";
-                    if (issue == null)
-                        break;
+                    value = ReadDuctDimension(duct, ductType.Shape, rule.Name);
+                    sourceName = "Revit 风管尺寸";
+                    issue = rule.Validate(value);
+                }
+                else
+                {
+                    foreach (var source in FindSources(item.Element, type, instanceParameters, typeParameters, rule))
+                    {
+                        value = ReadValue(source, rule, true, out unit, out var sourceIssue);
+                        sourceName = source.Definition.Name;
+                        issue = sourceIssue ?? rule.Validate(value);
+                        if (issue == null && rule.IsNumeric && inputUnit != unit)
+                            issue = "来源与目标单位不同，请按交付口径填写数值";
+                        if (issue == null)
+                            break;
+                    }
                 }
                 if (issue != null && (rule.Name == "材质" || rule.Name == "主体材质"))
                 {
@@ -244,6 +268,24 @@ namespace PlugHub.ShenzhenParameters
                 item.Attributes.Add(new AttributeState(item, rule, value, sourceName, writeIssue ?? issue,
                     needsCopy, unit, inputUnit) { NeedsParameter = target == null });
             }
+        }
+
+        private static bool IsDuctDimension(string name) =>
+            name == "矩形风管宽度" || name == "矩形风管高度" || name == "圆形风管直径";
+
+        private static string? ReadDuctDimension(Duct duct, ConnectorProfileType shape, string name)
+        {
+            double? length = name switch
+            {
+                "矩形风管宽度" when shape == ConnectorProfileType.Rectangular => duct.Width,
+                "矩形风管高度" when shape == ConnectorProfileType.Rectangular => duct.Height,
+                "圆形风管直径" when shape == ConnectorProfileType.Round => duct.Diameter,
+                _ => (double?)null
+            };
+            return length.HasValue
+                ? UnitUtils.ConvertFromInternalUnits(length.Value, DisplayUnitType.DUT_MILLIMETERS)
+                    .ToString("G15", CultureInfo.InvariantCulture)
+                : null;
         }
 
         internal string? ReadIfcLabel(ModelItem item) => ShenzhenStandard.ReadIfcLabel(IfcIdentifierValue(item).Value);
@@ -315,15 +357,15 @@ namespace PlugHub.ShenzhenParameters
             return (currentLabel, writeIssue ?? "待写入标识", new ParameterWrite(item, name, ParameterType.Text, desired));
         }
 
-        internal int Write(IReadOnlyCollection<ParameterWrite> requests, string batchName, Action<int, int>? progress = null)
+        internal IReadOnlyCollection<ParameterWrite> Write(IReadOnlyCollection<ParameterWrite> requests, string batchName, Action<int, int>? progress = null)
         {
             if (requests.Count == 0)
-                return 0;
+                return Array.Empty<ParameterWrite>();
             _bindings = ReadBindings();
             var application = _document.Application;
             string originalPath = application.SharedParametersFilename;
             string temporaryPath = Path.GetTempFileName();
-            int written = 0;
+            var written = new List<ParameterWrite>();
             int processed = 0;
             try
             {
@@ -343,12 +385,12 @@ namespace PlugHub.ShenzhenParameters
                     transaction.SetFailureHandlingOptions(options);
                     foreach (var group in requests.GroupBy(request => request.Name, StringComparer.Ordinal))
                     {
-                        written += WriteGroup(group.Key, group.ToArray(), definitions);
+                        written.AddRange(WriteGroup(group.Key, group.ToArray(), definitions));
                         processed += group.Count();
                         progress?.Invoke(processed, requests.Count);
                     }
 
-                    if (written == 0)
+                    if (written.Count == 0)
                         transaction.RollBack();
                     else if (transaction.Commit() != TransactionStatus.Committed)
                         throw new InvalidOperationException("Revit 未提交写入事务，请检查项目状态后重试。");
@@ -363,7 +405,7 @@ namespace PlugHub.ShenzhenParameters
             return written;
         }
 
-        private int WriteGroup(string name, ParameterWrite[] requests, DefinitionGroup definitions)
+        private IReadOnlyCollection<ParameterWrite> WriteGroup(string name, ParameterWrite[] requests, DefinitionGroup definitions)
         {
             using (var sub = new SubTransaction(_document))
             {
@@ -442,13 +484,13 @@ namespace PlugHub.ShenzhenParameters
                     if (written.Count == 0)
                     {
                         sub.RollBack();
-                        return 0;
+                        return Array.Empty<ParameterWrite>();
                     }
                     if (sub.Commit() != TransactionStatus.Committed)
                         throw new InvalidOperationException("参数写入未提交");
                     foreach (var request in written)
                         _writeIssues.Remove((request.Item.Key, request.Name));
-                    return written.Count;
+                    return written;
                 }
                 catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException || ex is InvalidOperationException ||
                                            ex is ArgumentException)
@@ -457,7 +499,7 @@ namespace PlugHub.ShenzhenParameters
                         sub.RollBack();
                     foreach (var request in requests)
                         SetIssue(request, ex.Message);
-                    return 0;
+                    return Array.Empty<ParameterWrite>();
                 }
             }
         }

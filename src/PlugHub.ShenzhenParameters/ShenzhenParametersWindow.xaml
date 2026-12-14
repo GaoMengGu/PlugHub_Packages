@@ -44,6 +44,12 @@
                 <TextBlock DockPanel.Dock="Top" Margin="12,10,12,8" FontSize="12" Foreground="{DynamicResource MutedBrush}">
                     <Run FontWeight="SemiBold" Text="构件模型树"/><Run Text="（来自 Revit 项目文件）"/>
                 </TextBlock>
+                <WrapPanel x:Name="TreeTools" DockPanel.Dock="Top" Margin="12,0,6,8">
+                    <Button Content="全选" ToolTip="勾选当前显示的对象" Click="SelectAll" Margin="0,0,5,4"/>
+                    <Button Content="全不选" ToolTip="取消勾选当前显示的对象" Click="SelectNone" Margin="0,0,5,4"/>
+                    <CheckBox x:Name="HideAssigned" Content="隐藏已赋值" VerticalAlignment="Center" Margin="3,0,0,4"
+                              Checked="AssignedFilterChanged" Unchecked="AssignedFilterChanged"/>
+                </WrapPanel>
                 <TreeView x:Name="ModelTree" SelectedItemChanged="ModelSelectionChanged"
                           AutomationProperties.Name="构件模型树" BorderThickness="0" Background="Transparent"
                           Margin="6,0,0,6"
@@ -124,6 +130,40 @@
                         <DataGridTextColumn Header="单位" Binding="{Binding Unit}" Width="0.45*"/>
                         <DataGridTextColumn Header="映射 Revit 参数" Binding="{Binding Mapping}" Width="1.2*"/>
                         <DataGridTextColumn Header="值" Binding="{Binding Value}" Width="0.8*"/>
+                        <DataGridTemplateColumn Header="待填写" Width="1.15*" MinWidth="100">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <TextBox Text="{Binding Draft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                 AutomationProperties.Name="{Binding Name}">
+                                            <TextBox.Style>
+                                                <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding CanEditText}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBox.Style>
+                                        </TextBox>
+                                        <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Draft, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{Binding Name}">
+                                            <ComboBox.Style>
+                                                <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding CanChoose}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ComboBox.Style>
+                                        </ComboBox>
+                                    </Grid>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
                         <DataGridTemplateColumn Header="状态" Width="1.25*" SortMemberPath="Status">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>

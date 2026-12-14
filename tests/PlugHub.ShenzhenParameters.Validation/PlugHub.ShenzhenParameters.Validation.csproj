@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/PlugHub.ShenzhenParameters/ShenzhenStandard.cs" Link="ShenzhenStandard.cs" />
+    <Compile Include="../../src/PlugHub.ShenzhenParameters/PropertyDrafts.cs" Link="PropertyDrafts.cs" />
     <EmbeddedResource Include="../../src/PlugHub.ShenzhenParameters/Resources/深圳标准包.json" LogicalName="ShenzhenStandard.json" />
   </ItemGroup>
 </Project>

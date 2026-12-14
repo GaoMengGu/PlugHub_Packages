@@ -119,6 +119,18 @@ internal static class Program
               mapping.ToString().Contains("\t材质\tText\t材质") && mapping.ToString().Contains("\t矩形风管宽度\tLength\t矩形风管宽度"),
             "Revit 2020 属性集映射文件保留名称和制表符列");
 
+        var drafts = new PropertyDrafts();
+        drafts.Set(hvac, 11, "矩形风管宽度", "mm", "500");
+        drafts.Set(hvac, 12, "矩形风管宽度", "mm", "500");
+        drafts.Set(hvac, 12, "矩形风管宽度", "mm", "600");
+        Check(drafts.Get("给排水", 11, "矩形风管宽度", "mm") == null &&
+              drafts.Get(hvac, 11, "矩形风管宽度", "") == null, "切换专业或输入单位不会误用草稿");
+        Check(drafts.Get(hvac, 11, "矩形风管宽度", "mm") == "500" &&
+              drafts.Get(hvac, 12, "矩形风管宽度", "mm") == "600", "实例修改保留其他构件的类型批填草稿");
+        drafts.Set(hvac, 11, "矩形风管宽度", "mm", null);
+        Check(drafts.Get(hvac, 11, "矩形风管宽度", "mm") == null &&
+              drafts.Get(hvac, 12, "矩形风管宽度", "mm") == "600", "仅清理已提交的草稿");
+
         var watch = Stopwatch.StartNew();
         for (int i = 0; i < 3000; i++)
             Check(matcher.Match("风管", "镀锌钢板风管-" + i, element).Single() == duct, "3000 个名称匹配");
