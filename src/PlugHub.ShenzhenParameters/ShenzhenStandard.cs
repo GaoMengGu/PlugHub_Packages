@@ -15,6 +15,9 @@ namespace PlugHub.ShenzhenParameters
         internal const string FileName = "深圳标准包.json";
         internal const string IfcClassificationParameter = "ClassificationCode(10)";
         internal const string IfcClassificationPrefix = "[SJG76]";
+        // The Revit exporter reads ClassificationCode and ClassificationCode(2) through (10).
+        internal static readonly string[] ClassificationFields = Enumerable.Range(1, 10).Reverse()
+            .Select(index => index == 1 ? "ClassificationCode" : $"ClassificationCode({index})").ToArray();
         internal static readonly string[] Majors = { "通风空调·燃气", "给排水", "电气·智能化", "建筑", "结构", "总图" };
         internal static readonly string[] Identifiers = { "深圳构件标识", "深圳空间标识", "深圳建筑标识", "深圳系统标识" };
 
@@ -60,11 +63,16 @@ namespace PlugHub.ShenzhenParameters
         internal static string? ReadIfcLabel(string? value)
         {
             value = value?.Trim();
-            if (value == null || !value.StartsWith(IfcClassificationPrefix, StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(value))
                 return null;
-            string label = value.Substring(IfcClassificationPrefix.Length);
+            string label = value!;
+            if (label.StartsWith(IfcClassificationPrefix, StringComparison.OrdinalIgnoreCase))
+                label = label.Substring(IfcClassificationPrefix.Length);
+            else if (label.StartsWith("[", StringComparison.Ordinal))
+                return null;
             int description = label.LastIndexOf(':');
-            return (description < 0 ? label : label.Substring(0, description)).Trim();
+            label = (description < 0 ? label : label.Substring(0, description)).Trim();
+            return label.Length == 0 ? null : label;
         }
 
         internal static string IfcPropertyType(IEnumerable<StandardAttribute> rules, string? boundType)
@@ -113,7 +121,7 @@ namespace PlugHub.ShenzhenParameters
                     if (!Identifiers.Contains(node.Identifier) || node.Attrs == null ||
                         (node.IsIfcLabel && (!node.IdentifierRequired || node.Name.IndexOfAny(new[] { '\r', '\n', '\t', ':' }) >= 0)) ||
                         node.Attrs.Any(attr => attr == null || Identifiers.Contains(attr.Name) ||
-                            attr.Name == IfcClassificationParameter || !attr.IsSupported()) ||
+                            ClassificationFields.Contains(attr.Name) || !attr.IsSupported()) ||
                         node.Attrs.Select(attr => attr.Name).Distinct(StringComparer.Ordinal).Count() != node.Attrs.Length)
                         throw new InvalidDataException(major + " / " + node.Name + "含不支持或重复的属性规则。");
 
@@ -269,6 +277,40 @@ namespace PlugHub.ShenzhenParameters
         }
     }
 
+    internal sealed class IdentifierReading
+    {
+        internal IdentifierReading(string field, string? value, StandardNode? match, string? issue = null, string? target = null)
+        {
+            Field = field;
+            Value = value;
+            Match = match;
+            Issue = issue;
+            Target = target ?? field;
+        }
+
+        internal string Field { get; }
+        internal string? Value { get; }
+        internal StandardNode? Match { get; }
+        internal string? Issue { get; }
+        internal bool FromNamedParameter => Field != Target;
+        internal string Target { get; }
+
+        internal (string? Issue, string? WriteValue) Plan(StandardNode? match, bool manual, bool exactName)
+        {
+            if (Issue != null)
+                return (Issue, null);
+            if (match?.IfcIdentifier == null)
+                return ("请选择检测规则允许的中文标签", null);
+            if (manual)
+                return (Match == match ? null : "待写入标识", match.IfcIdentifier);
+            if (Match == match)
+                return (null, FromNamedParameter ? match.IfcIdentifier : null);
+            if (!exactName || Value != null)
+                return ("请选择标识", null);
+            return ("待写入标识", match.IfcIdentifier);
+        }
+    }
+
     internal sealed class StandardMatcher
     {
         private readonly ILookup<string, StandardNode> _names;
@@ -336,6 +378,43 @@ namespace PlugHub.ShenzhenParameters
         internal StandardNode? MatchIfcLabel(string? label, string identifier, string? ancestor) =>
             label != null && _byName.TryGetValue(label, out var node) &&
             node.IsIfcLabel && node.Identifier == identifier && IsDescendant(node, ancestor) ? node : null;
+
+        internal IdentifierReading ReadIdentifier(string identifier, string? ancestor,
+            Func<string, (string? Value, string? Issue)> read)
+        {
+            IdentifierReading? target = null;
+            string? conflict = null;
+            foreach (string field in ShenzhenStandard.ClassificationFields)
+            {
+                var (value, issue) = read(field);
+                if (issue != null)
+                {
+                    if (field == ShenzhenStandard.IfcClassificationParameter)
+                        conflict = issue;
+                    continue;
+                }
+                var label = ShenzhenStandard.ReadIfcLabel(value);
+                var match = MatchIfcLabel(label, identifier, ancestor);
+                if (match != null)
+                    return new IdentifierReading(field, label, match);
+
+                // Fix a stale Shenzhen label in place. Leave fields owned by other systems alone.
+                if (value?.TrimStart().StartsWith(ShenzhenStandard.IfcClassificationPrefix, StringComparison.OrdinalIgnoreCase) == true)
+                    target = new IdentifierReading(field, label, null);
+                else if (target == null && string.IsNullOrWhiteSpace(value))
+                    target = new IdentifierReading(field, null, null);
+            }
+
+            target ??= new IdentifierReading(ShenzhenStandard.IfcClassificationParameter, null, null,
+                conflict ?? "IFC 导出参数已被其他分类体系使用");
+            // Older projects can have a Chinese display parameter without an IFC export field.
+            var named = read(identifier);
+            var existing = ShenzhenStandard.ReadIfcLabel(named.Value);
+            var source = MatchIfcLabel(existing, identifier, ancestor);
+            if (existing != null && named.Issue == null && (source != null || target.Value == null))
+                return new IdentifierReading(identifier, existing, source, target.Issue, target.Field);
+            return target;
+        }
 
         internal IEnumerable<StandardNode> IfcLabels(string identifier, string? ancestor) =>
             _byName.Values.Where(node => node.IsIfcLabel && node.Identifier == identifier && IsDescendant(node, ancestor));

@@ -14,6 +14,16 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="/PlugHub.ShenzhenParameters;component/WindowStyles.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="TextEditor">
+                <TextBox Text="{Binding Draft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         AutomationProperties.Name="{Binding Name}"/>
+            </DataTemplate>
+            <DataTemplate x:Key="ChoiceEditor">
+                <ComboBox ItemsSource="{Binding Choices}" Text="{Binding Draft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                          IsEditable="True" IsTextSearchEnabled="False" IsSynchronizedWithCurrentItem="False"
+                          StaysOpenOnEdit="True" MaxDropDownHeight="320" TextBoxBase.TextChanged="ChoiceTextChanged"
+                          ToolTip="输入关键词筛选，或直接输入完整值" AutomationProperties.Name="{Binding Name}"/>
+            </DataTemplate>
         </ResourceDictionary>
     </Window.Resources>
     <Grid>
@@ -44,6 +54,11 @@
                 <TextBlock DockPanel.Dock="Top" Margin="12,10,12,8" FontSize="12" Foreground="{DynamicResource MutedBrush}">
                     <Run FontWeight="SemiBold" Text="构件模型树"/><Run Text="（来自 Revit 项目文件）"/>
                 </TextBlock>
+                <DockPanel DockPanel.Dock="Top" Margin="12,0,10,8">
+                    <Label Content="筛选" Target="{Binding ElementName=TreeFilter}" Padding="0,4,8,4"/>
+                    <TextBox x:Name="TreeFilter" TextChanged="AssignedFilterChanged"
+                             AutomationProperties.Name="筛选构件" ToolTip="输入类别、族、类型、标高、系统名、标识或构件 ID"/>
+                </DockPanel>
                 <WrapPanel x:Name="TreeTools" DockPanel.Dock="Top" Margin="12,0,6,8">
                     <Button Content="全选" ToolTip="勾选当前显示的对象" Click="SelectAll" Margin="0,0,5,4"/>
                     <Button Content="全不选" ToolTip="取消勾选当前显示的对象" Click="SelectNone" Margin="0,0,5,4"/>
@@ -90,8 +105,10 @@
                           Background="{DynamicResource BorderBrush}" AutomationProperties.Name="调整构件树宽度"/>
             <DockPanel Grid.Column="2" Margin="14,10,14,12">
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                    <Button x:Name="CorrectButton" Content="浏览分类…" DockPanel.Dock="Right"
-                            Margin="8,0,0,0" Click="CorrectMatch"/>
+                    <TextBox x:Name="PropertyFilter" DockPanel.Dock="Right" Width="130" Margin="4,0,0,0"
+                             TextChanged="PropertyFilterChanged" AutomationProperties.Name="筛选属性"
+                             ToolTip="输入属性名或 Revit 参数名"/>
+                    <Label Content="筛选属性" DockPanel.Dock="Right" Target="{Binding ElementName=PropertyFilter}"/>
                     <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center"/>
                 </DockPanel>
                 <DataGrid x:Name="PreviewGrid" AutoGenerateColumns="False" IsReadOnly="True"
@@ -120,7 +137,7 @@
                         </Style>
                     </DataGrid.RowStyle>
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="属性名" Binding="{Binding Name}" Width="1.2*"/>
+                        <DataGridTextColumn Header="属性名" Binding="{Binding Name}" Width="1.45*" MinWidth="120"/>
                         <DataGridTemplateColumn Header="值类型" Width="1.25*" SortMemberPath="Type">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
@@ -144,39 +161,27 @@
                         </DataGridTemplateColumn>
                         <DataGridTextColumn Header="单位" Binding="{Binding Unit}" Width="0.45*"/>
                         <DataGridTextColumn Header="映射 Revit 参数" Binding="{Binding Mapping}" Width="1.2*"/>
-                        <DataGridTextColumn Header="值" Binding="{Binding Value}" Width="0.8*"/>
-                        <DataGridTemplateColumn Header="待填写" Width="1.15*" MinWidth="100">
+                        <DataGridTextColumn Header="已有值" Binding="{Binding Value}" Width="1*"/>
+                        <DataGridTemplateColumn Header="待填写" Width="1.5*" MinWidth="126">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <Grid>
-                                        <TextBox Text="{Binding Draft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                 AutomationProperties.Name="{Binding Name}">
-                                            <TextBox.Style>
-                                                <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-                                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding CanEditText}" Value="True">
-                                                            <Setter Property="Visibility" Value="Visible"/>
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </TextBox.Style>
-                                        </TextBox>
-                                        <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Draft, Mode=TwoWay}"
-                                                  IsTextSearchEnabled="True" MaxDropDownHeight="320"
-                                                  AutomationProperties.Name="{Binding Name}">
-                                            <ComboBox.Style>
-                                                <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
-                                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding CanChoose}" Value="True">
-                                                            <Setter Property="Visibility" Value="Visible"/>
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </ComboBox.Style>
-                                        </ComboBox>
-                                    </Grid>
+                                    <ContentControl Content="{Binding}" HorizontalContentAlignment="Stretch">
+                                        <ContentControl.Style>
+                                            <Style TargetType="ContentControl">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding CanEditText}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                        <Setter Property="ContentTemplate" Value="{StaticResource TextEditor}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding CanChoose}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                        <Setter Property="ContentTemplate" Value="{StaticResource ChoiceEditor}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ContentControl.Style>
+                                    </ContentControl>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -214,10 +219,10 @@
                     <ComboBox x:Name="MajorPicker" Width="152" VerticalAlignment="Center"
                               SelectionChanged="MajorChanged" AutomationProperties.Name="专业"/>
                     <Button x:Name="FillButton" Content="批量填写"
-                            Margin="10,0,0,0" Click="FillMissing"/>
+                            Margin="10,0,0,0" Click="FillDrafts" Style="{DynamicResource PrimaryButton}"/>
                     <Button x:Name="IfcMappingButton" Content="保存 IFC 属性集"
                             Margin="10,0,0,0" Click="SaveIfcPropertySet"/>
-                    <Button x:Name="AssignButton" Content="智能赋参" Style="{DynamicResource PrimaryButton}"
+                    <Button x:Name="AssignButton" Content="智能赋参"
                             Margin="10,0,0,0" Click="RunAssignment"/>
                 </StackPanel>
                 <ProgressBar x:Name="Progress" Height="8" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"

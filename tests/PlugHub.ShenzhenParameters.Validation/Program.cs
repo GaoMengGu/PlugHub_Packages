@@ -105,7 +105,49 @@ internal static class Program
             "桥架配件即使没有普通属性也需要有效标识");
         Check(ShenzhenStandard.ReadIfcLabel(" [SJG76] 标准层 : 地下二层 ") == "标准层" &&
               ShenzhenStandard.ReadIfcLabel("[其他体系]标准层") == null &&
-              ShenzhenStandard.ReadIfcLabel("标准层") == null, "识别 IFC 导出字段里的深圳标签并区分其他体系");
+              ShenzhenStandard.ReadIfcLabel("标准层") == "标准层", "识别 IFC 导出字段里的深圳标签并区分其他体系");
+        foreach (var value in new[] { "镀锌钢板风管", "[sjg76]镀锌钢板风管", "[SJG76] 镀锌钢板风管 : 送风" })
+            Check(matcher.MatchIfcLabel(ShenzhenStandard.ReadIfcLabel(value), element, "通风管道") == duct,
+                "风管已有标识可读回 " + value);
+
+        const string primary = "ClassificationCode(10)";
+        foreach (var (rules, identifier, branch, choice, previous) in new[]
+        {
+            (matcher, "深圳空间标识", "楼层", "标准层", "设备层"),
+            (matcher, "深圳系统标识", "系统", "机械送风系统", "机械排风系统"),
+            (plumbingMatcher, "深圳系统标识", "给水排水系统", "给水系统", "排水系统"),
+            (matcher, element, "通风管道附件", "风管三通", "风管弯头"),
+            (matcher, element, "通风管道", "镀锌钢板风管", "不锈钢风管")
+        })
+        {
+            var selectedLabel = rules.MatchIfcLabel(choice, identifier, branch)!;
+            foreach (var old in new[] { null, previous, choice, "[SJG76]" + previous })
+            {
+                var reading = rules.ReadIdentifier(identifier, branch, field => (field == primary ? old : null, null));
+                var plan = reading.Plan(selectedLabel, manual: true, exactName: false);
+                Check(plan.WriteValue == "[SJG76]" + choice && reading.Target == primary,
+                    $"{branch} 直接填写或覆盖已有值 {old}");
+                var after = rules.ReadIdentifier(identifier, branch, field => (field == reading.Target ? plan.WriteValue : null, null));
+                var inspected = after.Plan(after.Match, manual: false, exactName: false);
+                Check(after.Value == choice && after.Match == selectedLabel && inspected.Issue == null && inspected.WriteValue == null,
+                    $"{branch} 写回后清除标识待处理状态");
+            }
+        }
+        foreach (var slot in new[] { "ClassificationCode", "ClassificationCode(2)", "ClassificationCode(9)", primary })
+        {
+            var reading = matcher.ReadIdentifier(element, "通风管道", field => (field == slot ? duct.Name : null, null));
+            Check(reading.Match == duct && reading.Target == slot && reading.Plan(duct, false, false).Issue == null,
+                "已有标识按原导出字段识别和修改 " + slot);
+        }
+        var legacy = matcher.ReadIdentifier(element, "通风管道", name => (name == element ? duct.Name : null, null));
+        Check(legacy.Value == duct.Name && legacy.FromNamedParameter && legacy.Match == duct && legacy.Target == primary &&
+            legacy.Plan(duct, false, false) == (null, duct.IfcIdentifier), "中文标识直接回显并可同步到 IFC");
+        var occupied = matcher.ReadIdentifier(element, "通风管道", name => (name == primary ? "[其他体系]A" : null, null));
+        Check(occupied.Match == null && occupied.Target != primary && occupied.Plan(duct, true, false).WriteValue == duct.IfcIdentifier,
+            "保留其他体系并选择空闲的 IFC 字段");
+        var wrongBranch = matcher.ReadIdentifier(element, "通风管道", name => (name == primary ? "[SJG76]风管弯头" : null, null));
+        Check(wrongBranch.Match == null && wrongBranch.Plan(duct, false, true).WriteValue == null &&
+            wrongBranch.Plan(duct, true, false).WriteValue == duct.IfcIdentifier, "错误标识可由人工直接覆盖");
         Check(!StandardMatcher.IsExactName(duct, "矩形风管", "镀锌钢板 0.6") &&
             StandardMatcher.IsExactName(duct, "风管", "镀锌钢板风管"), "区分精确名称和待确认建议");
         Check(standard.Nodes.Any(node => node.Major == "给排水" && node.RequiresSystem), "保留给排水系统归属要求");
@@ -139,6 +181,9 @@ internal static class Program
         selection.Select("圆形风管", false, true, visible);
         selection.Select("风管", false, true, visible);
         Check(selection.Nodes.ToHashSet().SetEquals(new[] { "风管", "矩形风管", "标高" }), "Ctrl 增减非连续节点");
+        var targets = selection.Targets(node => node == "风管" ? new[] { 11, 12, 13 } :
+            node == "矩形风管" ? new[] { 11, 12 } : new[] { 20 });
+        Check(targets.OrderBy(id => id).SequenceEqual(new[] { 11, 12, 13, 20 }), "父节点遍历所有后代，父子重叠时每个构件只填一次");
         selection.Select("标高", true, false, new[] { "标高" });
         Check(selection.Nodes.SequenceEqual(new[] { "标高" }), "锚点隐藏时以当前节点开始新范围");
         selection.Clear();

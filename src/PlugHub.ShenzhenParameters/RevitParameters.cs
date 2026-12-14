@@ -23,6 +23,7 @@ namespace PlugHub.ShenzhenParameters
             CategoryId = (BuiltInCategory)element.Category.Id.IntegerValue;
             Family = type?.FamilyName ?? Category;
             Type = type?.Name ?? element.Name ?? Category;
+            LeafName = element is MEPSystem ? $"{element.Name} · {Key}" : "构件 " + Key;
             ClassificationType = Type;
             if (element is SpatialElement)
                 ClassificationType = element.get_Parameter(BuiltInParameter.ROOM_NAME)?.AsString() ?? Type;
@@ -62,9 +63,9 @@ namespace PlugHub.ShenzhenParameters
         internal string? HvacAncestor { get; }
         internal string[] MatchContext { get; } = Array.Empty<string>();
         internal StandardNode[] Candidates { get; set; } = Array.Empty<StandardNode>();
-        internal StandardNode? ExportedMatch { get; set; }
+        internal IdentifierReading IdentifierReading { get; set; } = new IdentifierReading(ShenzhenStandard.IfcClassificationParameter, null, null);
         internal StandardNode? ManualMatch { get; set; }
-        internal StandardNode? Match => ManualMatch ?? ExportedMatch ?? (Candidates.Length == 1 ? Candidates[0] : null);
+        internal StandardNode? Match => ManualMatch ?? IdentifierReading.Match ?? (Candidates.Length == 1 ? Candidates[0] : null);
         internal (string? Value, string? Issue, ParameterWrite? Write) IdentifierStatus { get; set; }
         internal bool MissingSystem { get; set; }
         internal List<AttributeState> Attributes { get; set; } = new List<AttributeState>();
@@ -92,6 +93,16 @@ namespace PlugHub.ShenzhenParameters
         }
 
         internal string ClassificationType { get; }
+        internal bool IsLevel => Element is Level;
+        internal string LeafName { get; }
+
+        internal bool MatchesSearch(string query)
+        {
+            bool Contains(string? text) => text?.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+            return Contains(Category) || Contains(Family) || Contains(ClassificationType) ||
+                Contains(LeafName) || Contains(Key.ToString(CultureInfo.InvariantCulture)) ||
+                Contains(Match?.Name) || Contains(IdentifierReading.Value);
+        }
 
         internal bool ConfirmsIfcLabel(StandardNode node) =>
             StandardMatcher.IsExactName(node, Family, ClassificationType) ||
@@ -201,6 +212,28 @@ namespace PlugHub.ShenzhenParameters
                 .Select(element => new ModelItem(element)).ToList();
         }
 
+        internal void ReadIdentifier(ModelItem item, StandardMatcher matcher, string major)
+        {
+            var type = _document.GetElement(item.Element.GetTypeId());
+            item.IdentifierReading = matcher.ReadIdentifier(item.Identifier, item.RuleAncestor(major), name =>
+            {
+                var instance = ReadText(item.Element, name);
+                return instance.Issue != null || !string.IsNullOrWhiteSpace(instance.Value) || type == null
+                    ? instance : ReadText(type, name);
+            });
+        }
+
+        private static (string? Value, string? Issue) ReadText(Element element, string name)
+        {
+            var parameters = element.GetParameters(name);
+            if (parameters.Count > 1)
+                return (null, $"「{name}」参数重名");
+            var parameter = parameters.FirstOrDefault();
+            if (parameter != null && parameter.StorageType != StorageType.String)
+                return (null, $"「{name}」须为文字类型");
+            return (parameter?.AsString(), null);
+        }
+
         internal void Inspect(ModelItem item)
         {
             item.Attributes.Clear();
@@ -288,8 +321,6 @@ namespace PlugHub.ShenzhenParameters
                 : null;
         }
 
-        internal string? ReadIfcLabel(ModelItem item) => ShenzhenStandard.ReadIfcLabel(IfcIdentifierValue(item).Value);
-
         private static bool HasSystem(Element element)
         {
             if (element is MEPCurve curve)
@@ -314,47 +345,17 @@ namespace PlugHub.ShenzhenParameters
             ShenzhenStandard.WriteIfcPropertySet(writer, properties);
         }
 
-        private (string? Value, string? Issue) IfcIdentifierValue(ModelItem item)
-        {
-            string name = ShenzhenStandard.IfcClassificationParameter;
-            var instance = item.Element.GetParameters(name);
-            var type = _document.GetElement(item.Element.GetTypeId())?.GetParameters(name);
-            if (instance.Count > 1 || type?.Count > 1)
-                return (null, "IFC 导出参数重名");
-            var parameter = instance.FirstOrDefault();
-            if (parameter != null && parameter.StorageType != StorageType.String)
-                return (null, "IFC 导出参数须为文字类型");
-            var value = parameter?.AsString();
-            if (string.IsNullOrWhiteSpace(value) && type?.FirstOrDefault() is Parameter inherited)
-            {
-                if (inherited.StorageType != StorageType.String)
-                    return (null, "IFC 类型参数须为文字类型");
-                value = inherited.AsString();
-            }
-            return (value, null);
-        }
-
         private (string? Value, string? Issue, ParameterWrite? Write) InspectIdentifier(ModelItem item)
         {
-            if (item.Match?.IdentifierRequired != true)
+            if (item.Match?.IdentifierRequired == false)
                 return default;
-            var (value, issue) = IfcIdentifierValue(item);
-            var currentLabel = ShenzhenStandard.ReadIfcLabel(value);
-            var desired = item.Match.IfcIdentifier;
-            if (issue != null)
-                return (currentLabel, issue, null);
-            if (desired == null)
-                return (currentLabel, "请选择检测规则允许的中文标签", null);
-            if (currentLabel == item.Match.Name)
-                return (currentLabel, null, null);
-            if (!string.IsNullOrWhiteSpace(value) && currentLabel == null)
-                return (null, "IFC 导出参数已被其他分类体系使用", null);
-            if (item.ManualMatch == null && !item.ConfirmsIfcLabel(item.Match))
-                return (currentLabel, "请确认建议的中文标签", null);
-
-            string name = ShenzhenStandard.IfcClassificationParameter;
-            _writeIssues.TryGetValue((item.Key, name), out var writeIssue);
-            return (currentLabel, writeIssue ?? "待写入标识", new ParameterWrite(item, name, ParameterType.Text, desired));
+            var reading = item.IdentifierReading;
+            var match = item.Match;
+            var (issue, value) = reading.Plan(match, item.ManualMatch != null, match != null && item.ConfirmsIfcLabel(match));
+            if (value == null)
+                return (reading.Value, issue, null);
+            _writeIssues.TryGetValue((item.Key, reading.Target), out var writeIssue);
+            return (reading.Value, writeIssue ?? issue, new ParameterWrite(item, reading.Target, ParameterType.Text, value));
         }
 
         internal IReadOnlyCollection<ParameterWrite> Write(IReadOnlyCollection<ParameterWrite> requests, string batchName, Action<int, int>? progress = null)
@@ -424,62 +425,37 @@ namespace PlugHub.ShenzhenParameters
 
                     var type = binding?.Definition.ParameterType ??
                         (types.Contains(ParameterType.Length) ? ParameterType.Length : types[0]);
-                    var applicable = requests.Where(request => IsCompatible(request, type)).ToArray();
-                    foreach (var request in requests.Except(applicable))
-                        SetIssue(request, "目标共享参数类型或单位不兼容");
-                    applicable = applicable.Where(request =>
+                    var applicable = new List<ParameterWrite>();
+                    var needsBinding = new List<ParameterWrite>();
+                    foreach (var request in requests)
                     {
-                        if (request.Item.Element.Category.AllowsBoundParameters)
-                            return true;
-                        SetIssue(request, "Revit 类别不支持项目参数绑定");
-                        return false;
-                    }).ToArray();
-
-                    if (applicable.Length > 0)
-                    {
-                        var target = EnsureBinding(name, type, binding, applicable, definitions);
-                        foreach (var request in applicable)
+                        if (!IsCompatible(request, type))
                         {
-                            var parameter = target.GetParameter(request.Item.Element);
-                            if (parameter == null)
-                            {
-                                SetIssue(request, "目标项目参数缺失");
-                                continue;
-                            }
-                            if (name == ShenzhenStandard.IfcClassificationParameter &&
-                                request.Item.Element.GetParameters(name).Count != 1)
-                            {
-                                SetIssue(request, "IFC 导出参数重名");
-                                continue;
-                            }
-                            if (request.Value == null)
-                            {
-                                written.Add(request);
-                                continue;
-                            }
-                            if (parameter.IsReadOnly)
-                            {
-                                SetIssue(request, "目标项目参数只读");
-                                continue;
-                            }
-                            if (request.Item.Element.GroupId != ElementId.InvalidElementId &&
-                                parameter.Definition is InternalDefinition definition && !definition.VariesAcrossGroups)
-                            {
-                                SetIssue(request, "组成员参数不能单独更改");
-                                continue;
-                            }
-                            try
-                            {
-                                if (SetValue(parameter, request))
-                                    written.Add(request);
-                                else
-                                    SetIssue(request, "当前值或参数存储类型无法写入");
-                            }
-                            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
-                            {
-                                SetIssue(request, ex.Message);
-                            }
+                            SetIssue(request, "目标共享参数类型或单位不兼容");
+                            continue;
                         }
+                        var element = request.Item.Element;
+                        if (GetTarget(element, name) == null)
+                        {
+                            if (!element.Category.AllowsBoundParameters)
+                            {
+                                SetIssue(request, "Revit 类别不支持项目参数绑定");
+                                continue;
+                            }
+                            needsBinding.Add(request);
+                        }
+                        applicable.Add(request);
+                    }
+                    var target = needsBinding.Count == 0 ? binding : EnsureBinding(name, type, binding, needsBinding, definitions);
+                    foreach (var request in applicable)
+                    {
+                        var element = request.Item.Element;
+                        var parameter = target?.GetParameter(element) ?? FindInstanceParameter(element, name);
+                        string? error = WriteInstance(request, parameter);
+                        if (error == null)
+                            written.Add(request);
+                        else
+                            SetIssue(request, error);
                     }
                     if (written.Count == 0)
                     {
@@ -504,8 +480,59 @@ namespace PlugHub.ShenzhenParameters
             }
         }
 
+        private string? WriteInstance(ParameterWrite request, Parameter? parameter)
+        {
+            var item = request.Item;
+            if (request.Rule != null || item.ManualMatch == null)
+                return WriteParameter(request, parameter);
+
+            var named = FindInstanceParameter(item.Element, item.Identifier);
+            if (named == null || named.IsReadOnly || named.Definition.ParameterType != ParameterType.Text ||
+                named.AsString() == item.ManualMatch.Name)
+                return WriteParameter(request, parameter);
+
+            // Keep an existing Chinese instance field and its IFC label in sync for this element.
+            using var pair = new SubTransaction(_document);
+            if (pair.Start() != TransactionStatus.Started)
+                return "无法启动标识写入事务";
+            var display = new ParameterWrite(item, item.Identifier, ParameterType.Text, item.ManualMatch.Name);
+            var error = WriteParameter(request, parameter) ?? WriteParameter(display, named);
+            if (error != null)
+            {
+                pair.RollBack();
+                return error;
+            }
+            return pair.Commit() == TransactionStatus.Committed ? null : "标识写入未提交";
+        }
+
+        private static string? WriteParameter(ParameterWrite request, Parameter? parameter)
+        {
+            var element = request.Item.Element;
+            if (parameter == null)
+                return "目标实例参数缺失";
+            if (!IsCompatible(request, parameter.Definition.ParameterType))
+                return "目标实例参数类型或单位不兼容";
+            if (request.Rule == null && element.GetParameters(request.Name).Count != 1)
+                return "IFC 导出参数重名";
+            if (request.Value == null)
+                return null;
+            if (parameter.IsReadOnly)
+                return "目标实例参数只读";
+            if (element.GroupId != ElementId.InvalidElementId &&
+                parameter.Definition is InternalDefinition definition && !definition.VariesAcrossGroups)
+                return "组成员参数不能单独更改";
+            try
+            {
+                return SetValue(parameter, request) ? null : "当前值或参数存储类型无法写入";
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                return ex.Message;
+            }
+        }
+
         private BindingInfo EnsureBinding(string name, ParameterType type, BindingInfo? binding,
-            ParameterWrite[] requests, DefinitionGroup definitions)
+            IEnumerable<ParameterWrite> requests, DefinitionGroup definitions)
         {
             var categories = binding?.Categories.ToDictionary(category => category.Id.IntegerValue) ??
                 new Dictionary<int, Category>();
@@ -724,11 +751,29 @@ namespace PlugHub.ShenzhenParameters
             }
         }
 
-        private Parameter? GetTarget(Element element, string name) =>
-            _bindings.TryGetValue(name, out var bindings) && bindings.Count == 1 &&
-            bindings[0].IsInstance
-                ? bindings[0].GetParameter(element)
-                : null;
+        private Parameter? GetTarget(Element element, string name)
+        {
+            if (_bindings.TryGetValue(name, out var bindings))
+            {
+                if (bindings.Count != 1 || !bindings[0].IsInstance)
+                    return null;
+                var parameter = bindings[0].GetParameter(element);
+                if (parameter != null)
+                    return parameter;
+            }
+            return FindInstanceParameter(element, name);
+        }
+
+        private static Parameter? FindInstanceParameter(Element element, string name)
+        {
+            // A family can already expose the field without a project binding. Keep built-ins as sources.
+            var parameters = element.GetParameters(name);
+            if (parameters.Count != 1 || parameters[0].Id.IntegerValue <= 0)
+                return null;
+            var parameter = parameters[0];
+            return parameter.StorageType == StorageType.ElementId || parameter.Definition.ParameterType == ParameterType.YesNo
+                ? null : parameter;
+        }
 
         private void SetIssue(ParameterWrite request, string issue) =>
             _writeIssues[(request.Item.Key, request.Name)] = issue;

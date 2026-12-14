@@ -12,6 +12,9 @@ namespace PlugHub.ShenzhenParameters
         internal IReadOnlyCollection<T> Nodes => _nodes;
         internal bool Contains(T node) => _nodes.Contains(node);
 
+        internal TItem[] Targets<TItem>(Func<T, IEnumerable<TItem>> descendants) =>
+            _nodes.SelectMany(descendants).Distinct().ToArray();
+
         internal void Clear()
         {
             _nodes.Clear();
